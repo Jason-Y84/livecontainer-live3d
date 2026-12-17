@@ -55,6 +55,10 @@ void L3DRefreshCachedScreenOrientation(void);
 @property (nonatomic, assign) BOOL showEyeDistanceAlert;
 @property (nonatomic, assign) BOOL plusModeEnabled;    // 官方3D效果增强（子像素交织）；参数缺失时会偏绿，可关闭
 @property (nonatomic, assign) float aiDepthStrength;     // AI 2D->3D 深度强度调节 (0.5 ~ 5.0)
+// 输出亮度补偿 (0.8 ~ 1.8, 1.0 = 关闭)：S3dapi 交织图案只点亮约 72% 子像素，整屏会偏暗。
+// 这里在送入 S3dapi 之前对 RGB 三通道做同倍率中性增益，绝不改动色彩空间，
+// 所以不可能产生色偏（历史上把叠加层改成 sRGB 会二次 gamma -> 绿色纱）。
+@property (nonatomic, assign) float brightnessGain;
 
 // When YES, normal app video/game hooks pause S3dapi rendering so calibration has exclusive access
 @property (nonatomic, assign) BOOL isCalibrating;
@@ -97,6 +101,8 @@ void L3DRefreshCachedScreenOrientation(void);
 
 // Updates AI depth strength without writing disk on every drag tick (call saveSharedPreferences on touch up)
 - (void)setAiDepthStrength:(float)aiDepthStrength persist:(BOOL)persist;
+// Updates output brightness gain without writing disk on every drag tick
+- (void)setBrightnessGain:(float)brightnessGain persist:(BOOL)persist;
 - (void)updateEyeTrackingState;
 void L3DSetCalibrationIdleTimerOverride(BOOL active, BOOL * _Nullable outSavedHostState);
 

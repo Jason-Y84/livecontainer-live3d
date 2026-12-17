@@ -1,4 +1,4 @@
-#import "L3DEngine.h"
+﻿#import "L3DEngine.h"
 #import "L3DDepthEngine.h"
 #import "L3DFloatingUI.h"
 #import "L3DMetalHook.h"
@@ -362,11 +362,41 @@ BOOL L3DCurrentScreenIsLandscape(CGFloat fallbackW, CGFloat fallbackH) {
     return (fallbackW >= fallbackH);
 }
 
+// ============================================================================
+// 中性亮度补偿着色器：在送入 S3dapi 之前把 RGB 三通道乘同一倍率。
+// 三个通道同倍率 => 绝不可能产生色偏；黑矩阵列仍是 0（本就该黑）。
+// 这是“暗”的唯一正确修法，不能靠改叠加层色彩空间（会二次 gamma -> 绿色纱）。
+// ============================================================================
+static NSString *const kL3DBoostMSL =
+    @"#include <metal_stdlib>\n"
+     "using namespace metal;\n"
+     "kernel void l3d_boost(texture2d<half, access::sample> inTex [[texture(0)]],\n"
+     "                      texture2d<half, access::write> outTex [[texture(1)]],\n"
+     "                      constant float &gain [[buffer(0)]],\n"
+     "                      uint2 gid [[thread_position_in_grid]]) {\n"
+     "    uint w = outTex.get_width(), h = outTex.get_height();\n"
+     "    if (gid.x >= w || gid.y >= h) return;\n"
+     "    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::nearest);\n"
+     "    float2 uv = (float2(gid) + 0.5f) / float2(w, h);\n"
+     "    half4 c = inTex.sample(s, uv);\n"
+     "    outTex.write(half4(clamp(c.rgb * half(gain), 0.0h, 1.0h), 1.0h), gid);\n"
+     "}\n";
+
 @interface L3DEngine ()
 @property (nonatomic, strong, nullable) id<L3DMS3DApiProtocol> api;
 @property (nonatomic, strong, nullable) id<MTLDevice> device;
 @property (nonatomic, strong, nullable) id<MTLCommandQueue> swapBlitQueue;
 @property (nonatomic, strong, nullable) id<MTLTexture> swapTexture;
+@property (nonatomic, strong, nullable) id<MTLComputePipelineState> boostPSO;
+@property (nonatomic, strong, nullable) NSMutableArray<id<MTLTexture>> *boostRing;
+@property (nonatomic, assign) NSUInteger boostRingIndex;
+@property (nonatomic, assign) NSUInteger boostRingW;
+@property (nonatomic, assign) NSUInteger boostRingH;
+@property (nonatomic, assign) MTLPixelFormat boostRingFmt;
+@property (nonatomic, strong, nullable) id<MTLDevice> boostRingDevice;
+@property (nonatomic, strong, nullable) id<MTLDevice> boostPSODevice;
+// 中性亮度补偿：送入 S3dapi 前给 RGB 三通道乘同一倍率
+- (nullable id<MTLTexture>)boostedTextureFor:(nullable id<MTLTexture>)src;
 @property (nonatomic, strong) NSLock *renderLock;
 @property (nonatomic, strong) dispatch_queue_t eyeTrackQueue;
 @property (nonatomic, assign) BOOL isS3DReady;
@@ -400,6 +430,9 @@ BOOL L3DCurrentScreenIsLandscape(CGFloat fallbackW, CGFloat fallbackH) {
 @implementation L3DEngine {
     std::atomic<bool> _atomicMixDirty;
     std::atomic<float> _atomicAiDepthStrength;
+    std::atomic<float> _atomicBrightnessGain;
+    // 切换 Plus / 亮度后连拍若干帧探针，便于一次会话内做 A/B 对比
+    std::atomic<int> _probeBurst;
     std::atomic<double> _lastSurfaceActivityTime;
     std::atomic<double> _activeStartTime;
     NSTimer *_surfaceWatchTimer;
@@ -444,6 +477,8 @@ BOOL L3DCurrentScreenIsLandscape(CGFloat fallbackW, CGFloat fallbackH) {
         _plusModeEnabled = YES;               // 官方3D效果增强默认开启
         _aiDepthStrength = 2.0f;              // Depth Anything V2 立体深度强度 (0.5 ~ 5.0)
         _atomicAiDepthStrength.store(2.0f, std::memory_order_relaxed);
+        _brightnessGain = 1.0f;               // 亮度补偿默认关闭，由用户按实际膜效果调
+        _atomicBrightnessGain.store(1.0f, std::memory_order_relaxed);
         _isCalibrating = NO;
         _initReturnCode = -99;
         _lastRenderBackend = @"未检测到画面";
@@ -698,13 +733,20 @@ static BOOL L3DSaveTexturePNG(id<MTLTexture> tex, NSString *path, id<MTLDevice> 
     return ok;
 }
 
-static double L3DProbeMeanLuma(id<MTLTexture> tex, id<MTLDevice> dev, id<MTLCommandQueue> queue, double *blackPctOut) {
-    if (!tex || !dev || !queue) return -1.0;
+
+// 逐通道统计：均值、被点亮(>8)占比、纯黑占比。
+// 交织输出天然“偏绿”（G 几乎每列都写、R/B 每 3 列写 1 列、另有约 28% 全黑列），
+// 这组数据用来判断 SDK 到底是子像素交织还是整像素交织，以及是否发生了二次 gamma。
+static void L3DProbeChannelStats(id<MTLTexture> tex, id<MTLDevice> dev, id<MTLCommandQueue> queue,
+                                 double outMeanRGB[3], double outOnPctRGB[3], double *blackPctOut) {
+    for (int i = 0; i < 3; i++) { outMeanRGB[i] = -1.0; outOnPctRGB[i] = -1.0; }
+    if (blackPctOut) *blackPctOut = -1.0;
+    if (!tex || !dev || !queue) return;
     NSUInteger w = tex.width, h = tex.height;
-    if (w < 2 || h < 2) return -1.0;
+    if (w < 2 || h < 2) return;
     NSUInteger bpr = w * 4;
     id<MTLBuffer> buf = [dev newBufferWithLength:bpr * h options:MTLResourceStorageModeShared];
-    if (!buf) return -1.0;
+    if (!buf) return;
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
     [blit copyFromTexture:tex
@@ -721,21 +763,29 @@ static double L3DProbeMeanLuma(id<MTLTexture> tex, id<MTLDevice> dev, id<MTLComm
     [cb waitUntilCompleted];
 
     const uint8_t *p = (const uint8_t *)buf.contents;
-    double sum = 0;
+    double sum[3] = {0, 0, 0};
+    double on[3] = {0, 0, 0};
+    double black = 0;
     NSUInteger n = 0;
-    NSUInteger black = 0;
-    for (NSUInteger y = 0; y < h; y += 8) {
+    for (NSUInteger y = 0; y < h; y += 4) {
         const uint8_t *row = p + y * bpr;
-        for (NSUInteger x = 0; x < w; x += 8) {
-            const uint8_t *px = row + x * 4;  // BGRA8
-            double lum = 0.0722 * px[0] + 0.7152 * px[1] + 0.2126 * px[2];
-            sum += lum;
-            if (px[0] <= 8 && px[1] <= 8 && px[2] <= 8) black++;
+        for (NSUInteger x = 0; x < w; x += 4) {
+            const uint8_t *px = row + x * 4;  // BGRA8 字节序：px[0]=B px[1]=G px[2]=R
+            double ch[3] = {(double)px[2], (double)px[1], (double)px[0]};
+            for (int c = 0; c < 3; c++) {
+                sum[c] += ch[c];
+                if (ch[c] > 8.0) on[c] += 1.0;
+            }
+            if (px[0] <= 8 && px[1] <= 8 && px[2] <= 8) black += 1.0;
             n++;
         }
     }
-    if (blackPctOut) *blackPctOut = n ? (100.0 * (double)black / (double)n) : -1.0;
-    return n ? (sum / (double)n) : -1.0;
+    if (n == 0) return;
+    for (int c = 0; c < 3; c++) {
+        outMeanRGB[c] = sum[c] / (double)n;
+        outOnPctRGB[c] = 100.0 * on[c] / (double)n;
+    }
+    if (blackPctOut) *blackPctOut = 100.0 * black / (double)n;
 }
 
 static NSString *L3DFindUUIDInJSONObject(id obj) {
@@ -832,6 +882,11 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
         _aiDepthStrength = s;
         _atomicAiDepthStrength.store(s, std::memory_order_relaxed);
     }
+    if (dict[@"brightnessGain"]) {
+        float g = MAX(0.8f, MIN(1.8f, [dict[@"brightnessGain"] floatValue]));
+        _brightnessGain = g;
+        _atomicBrightnessGain.store(g, std::memory_order_relaxed);
+    }
 }
 
 - (void)saveSharedPreferences {
@@ -844,6 +899,7 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
         @"showEyeDistance": @(self.showEyeDistance),
         @"showEyeDistanceAlert": @(self.showEyeDistanceAlert),
         @"aiDepthStrength": @(self.aiDepthStrength),
+        @"brightnessGain": @(self.brightnessGain),
     };
     [dict writeToFile:[self prefsFilePath] atomically:YES];
 }
@@ -1276,6 +1332,10 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
     } else if (!forCalibMode) {
         texToRender = [self swapEyesTextureIfNeeded:inputTexture device:dev sourceFmt:sourceFmt];
     }
+    // 亮度补偿（中性增益，三通道同倍率）。校准不要，避免错觉影响手调判断。
+    if (!forCalibMode) {
+        texToRender = [self boostedTextureFor:texToRender];
+    }
 
     [self.api setDrawable:drawable renderPassDescriptor:renderPassDescriptor];
     int res = [self.api RenderByTextureId:texToRender
@@ -1286,23 +1346,32 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
                                     viewH:viewH];
     [self.api setDrawable:nil renderPassDescriptor:nil];
 
-    // 量化探针：比较输入帧与交织输出（含黑列）的平均亮度，用于定位整体变暗
+    // 量化探针：输入帧 vs 交织输出（含黑列）。文件名带 plus 状态，
+    // 一次会话里开关 Plus 各采一次即可把“Plus 是否改变交织密度”彻底问死。
     NSUInteger probeAt = self.renderedFrameCount + 1;
-    if (!forCalibMode && (probeAt == 30 || probeAt == 60 || probeAt == 120)) {
-        double blackIn = -1.0, blackOut = -1.0;
-        double lumaIn = L3DProbeMeanLuma(texToRender, dev, self.swapBlitQueue, &blackIn);
-        double lumaOut = L3DProbeMeanLuma(drawable.texture, dev, self.swapBlitQueue, &blackOut);
-        L3DDiagLog(@"LumaProbe frame=%lu in=%.1f out=%.1f ratio=%.3f blackOut=%.1f%%",
-                   (unsigned long)probeAt, lumaIn, lumaOut,
-                   (lumaIn > 0.5) ? (lumaOut / lumaIn) : -1.0, blackOut);
-        if (probeAt == 30) {
-            NSString *dir = L3DGetSharedConfigDir();
-            NSString *pIn = [dir stringByAppendingPathComponent:@"probe_input.png"];
-            NSString *pOut = [dir stringByAppendingPathComponent:@"probe_output.png"];
-            BOOL okIn = L3DSaveTexturePNG(texToRender, pIn, dev, self.swapBlitQueue);
-            BOOL okOut = L3DSaveTexturePNG(drawable.texture, pOut, dev, self.swapBlitQueue);
-            L3DDiagLog(@"ProbePNG input=%d output=%d", (int)okIn, (int)okOut);
-        }
+    BOOL probeDue = (probeAt == 30 || probeAt == 60 || probeAt == 120);
+    if (!forCalibMode && !probeDue && _probeBurst.load(std::memory_order_acquire) > 0) {
+        _probeBurst.fetch_sub(1, std::memory_order_acq_rel);
+        probeDue = YES;
+    }
+    if (!forCalibMode && probeDue) {
+        double inRGB[3], inOn[3], outRGB[3], outOn[3], blackIn = -1.0, blackOut = -1.0;
+        L3DProbeChannelStats(texToRender, dev, self.swapBlitQueue, inRGB, inOn, &blackIn);
+        L3DProbeChannelStats(drawable.texture, dev, self.swapBlitQueue, outRGB, outOn, &blackOut);
+        double lumIn = 0.2126 * inRGB[0] + 0.7152 * inRGB[1] + 0.0722 * inRGB[2];
+        double lumOut = 0.2126 * outRGB[0] + 0.7152 * outRGB[1] + 0.0722 * outRGB[2];
+        L3DDiagLog(@"Probe frame=%lu plus=%d gain=%.2f | in R/G/B %.1f/%.1f/%.1f (on %.0f/%.0f/%.0f%%)"
+                   " | out R/G/B %.1f/%.1f/%.1f (on %.0f/%.0f/%.0f%%) black=%.1f%% | lumaRatio=%.3f",
+                   (unsigned long)probeAt, (int)self.plusModeEnabled,
+                   _atomicBrightnessGain.load(std::memory_order_relaxed),
+                   inRGB[0], inRGB[1], inRGB[2], inOn[0], inOn[1], inOn[2],
+                   outRGB[0], outRGB[1], outRGB[2], outOn[0], outOn[1], outOn[2],
+                   blackOut, (lumIn > 0.5) ? (lumOut / lumIn) : -1.0);
+        NSString *tag = [NSString stringWithFormat:@"plus%d_f%lu", (int)self.plusModeEnabled, (unsigned long)probeAt];
+        NSString *dir = L3DGetSharedConfigDir();
+        BOOL okIn = L3DSaveTexturePNG(texToRender, [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"probe_in_%@.png", tag]], dev, self.swapBlitQueue);
+        BOOL okOut = L3DSaveTexturePNG(drawable.texture, [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"probe_out_%@.png", tag]], dev, self.swapBlitQueue);
+        L3DDiagLog(@"ProbePNG %@ input=%d output=%d", tag, (int)okIn, (int)okOut);
     }
 
     if (res >= 0) {
@@ -1420,6 +1489,8 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
     BOOL plusNow = [self.api respondsToSelector:@selector(getPlusMode)] ? [self.api getPlusMode] : NO;
     L3DDiagLog(@"PlusMode apply=%d get=%d", (int)self.plusModeEnabled, (int)plusNow);
     _atomicMixDirty.store(true, std::memory_order_release);
+    // 切换后连拍 6 帧探针，用于同一会话内对比交织密度/黑列比例
+    _probeBurst.store(6, std::memory_order_release);
 }
 
 - (void)setAiDepthStrength:(float)aiDepthStrength {
@@ -1434,6 +1505,95 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
         [self saveSharedPreferences];
         L3DDiagLog(@"AiDepthStrength -> %.1f", clamped);
     }
+}
+
+- (void)setBrightnessGain:(float)brightnessGain {
+    [self setBrightnessGain:brightnessGain persist:YES];
+}
+
+- (void)setBrightnessGain:(float)brightnessGain persist:(BOOL)persist {
+    float clamped = MAX(0.8f, MIN(1.8f, brightnessGain));
+    _brightnessGain = clamped;
+    _atomicBrightnessGain.store(clamped, std::memory_order_relaxed);
+    if (persist) {
+        [self saveSharedPreferences];
+        L3DDiagLog(@"BrightnessGain -> %.2f", clamped);
+    }
+}
+
+// 送入 S3dapi 之前的中性亮度补偿（三通道同倍率，不可能产生色偏）
+- (nullable id<MTLTexture>)boostedTextureFor:(id<MTLTexture>)src {
+    if (!src) return src;
+    float gain = _atomicBrightnessGain.load(std::memory_order_relaxed);
+    if (gain <= 1.001f) return src;
+
+    // 只处理 8bit 非 sRGB 格式：sRGB 目标会在写入时再做一次 linear->sRGB 编码，
+    // 正是“绿纱”的成因，这里坚决不碰。
+    MTLPixelFormat f = src.pixelFormat;
+    if (f != MTLPixelFormatBGRA8Unorm && f != MTLPixelFormatRGBA8Unorm) return src;
+
+    id<MTLDevice> dev = src.device;
+    NSUInteger w = src.width, h = src.height;
+    if (!dev || w < 4 || h < 4 || !self.swapBlitQueue) return src;
+
+    if (!self.boostPSO || self.boostPSODevice != dev) {
+        NSError *err = nil;
+        id<MTLLibrary> lib = [dev newLibraryWithSource:kL3DBoostMSL options:nil error:&err];
+        if (!lib) {
+            L3DDiagLog(@"boost shader compile failed: %@", err.localizedDescription);
+            return src;
+        }
+        id<MTLFunction> fn = [lib newFunctionWithName:@"l3d_boost"];
+        if (!fn) return src;
+        self.boostPSO = [dev newComputePipelineStateWithFunction:fn error:&err];
+        if (!self.boostPSO) {
+            L3DDiagLog(@"boost PSO failed: %@", err.localizedDescription);
+            return src;
+        }
+        self.boostPSODevice = dev;
+    }
+
+    if (!self.boostRing || self.boostRing.count < 3 ||
+        self.boostRingW != w || self.boostRingH != h ||
+        self.boostRingFmt != f || self.boostRingDevice != dev) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f
+                                                                                    width:w
+                                                                                   height:h
+                                                                                mipmapped:NO];
+        d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        d.storageMode = MTLStorageModePrivate;
+        NSMutableArray<id<MTLTexture>> *ring = [NSMutableArray arrayWithCapacity:3];
+        for (int i = 0; i < 3; i++) {
+            id<MTLTexture> t = [dev newTextureWithDescriptor:d];
+            if (t) [ring addObject:t];
+        }
+        if (ring.count == 0) return src;
+        self.boostRing = ring;
+        self.boostRingW = w;
+        self.boostRingH = h;
+        self.boostRingFmt = f;
+        self.boostRingDevice = dev;
+        self.boostRingIndex = 0;
+    }
+
+    id<MTLTexture> dst = self.boostRing[self.boostRingIndex % self.boostRing.count];
+    self.boostRingIndex = (self.boostRingIndex + 1) % self.boostRing.count;
+    if (!dst) return src;
+
+    id<MTLCommandBuffer> cb = [self.swapBlitQueue commandBuffer];
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    [enc setComputePipelineState:self.boostPSO];
+    [enc setTexture:src atIndex:0];
+    [enc setTexture:dst atIndex:1];
+    [enc setBytes:&gain length:sizeof(float) atIndex:0];
+    MTLSize tg = MTLSizeMake(16, 16, 1);
+    MTLSize grid = MTLSizeMake((w + 15) / 16, (h + 15) / 16, 1);
+    [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+    [enc endEncoding];
+    [cb commit];
+    // 单帧 0.1ms 级；完成后 S3dapi 才能安全读到，跨队列可见性也由此保证
+    [cb waitUntilCompleted];
+    return dst;
 }
 
 - (void)setEyeTrackingEnabled:(BOOL)eyeTrackingEnabled {

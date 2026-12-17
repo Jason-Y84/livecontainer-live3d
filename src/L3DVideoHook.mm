@@ -715,7 +715,12 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
         }
         overlay = [CAMetalLayer layer];
         overlay.device = self.device;
-        overlay.pixelFormat = MTLPixelFormatBGRA8Unorm_sRGB;  // S3dapi 输出为线性值，必须用 sRGB 目标做编码，否则整体变暗
+        // 必须是普通 BGRA8Unorm（作者基线）：S3dapi 交织着色器写出的值已经是最终显示值，
+        // 若用 _sRGB 目标，硬件会再做一次 linear->sRGB 编码。由于交织图案只点亮约 72% 的子像素
+        // （G 几乎每列都写、R/B 每 3 列写 1 列、28% 的列整列全黑），被点亮的子像素被整体抬亮
+        // 而全黑列抬不动(0 仍是 0) => 图案反差被放大，透过膜看就是“绿色纱”。亮度由
+        // L3DEngine.brightnessGain 在我们自己的环节里用中性增益补，绝不改色彩空间。
+        overlay.pixelFormat = MTLPixelFormatBGRA8Unorm;
         overlay.framebufferOnly = NO;
         overlay.opaque = YES;
         overlay.allowsNextDrawableTimeout = YES;
@@ -819,24 +824,16 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
     CGFloat pxY = round(rawRectInRoot.origin.y * scale);
     CGFloat pxW = MAX(2.0, round(rawRectInRoot.size.width * scale));
     CGFloat pxH = MAX(2.0, round(rawRectInRoot.size.height * scale));
-
-    // 光栅画布必须覆盖整屏（与官方 App 一致）：S3dapi 按物理屏幕像素生成交织图案，
-    // 若 drawable 只有视频区域那么大、且起点不在 0，图案相位会整体偏移，
-    // 表现为约 1/3 子像素位置取不到内容（纯黑）→ 透过膜看就是一层绿纱。
-    CGFloat rootWpx = MAX(2.0, round(rootLayer.bounds.size.width * scale));
-    CGFloat rootHpx = MAX(2.0, round(rootLayer.bounds.size.height * scale));
-    CGRect snappedRootRect = CGRectMake(0, 0, rootWpx / scale, rootHpx / scale);
+    CGRect snappedRootRect = CGRectMake(pxX / scale, pxY / scale, pxW / scale, pxH / scale);
     CGRect snappedOverlayFrame = [rootLayer convertRect:snappedRootRect toLayer:ownerLayer];
     if (CGRectIsNull(snappedOverlayFrame) || CGRectIsInfinite(snappedOverlayFrame) ||
         !isfinite(snappedOverlayFrame.origin.x) || !isfinite(snappedOverlayFrame.origin.y) ||
         !isfinite(snappedOverlayFrame.size.width) || !isfinite(snappedOverlayFrame.size.height) ||
         snappedOverlayFrame.size.width < 2.0 || snappedOverlayFrame.size.height < 2.0) {
         snappedOverlayFrame = targetFrame;
-        rootWpx = pxW;
-        rootHpx = pxH;
     }
 
-    CGSize targetDrawableSize = CGSizeMake(rootWpx, rootHpx);
+    CGSize targetDrawableSize = CGSizeMake(pxW, pxH);
 
     // Only update CoreAnimation frame/hidden on main thread; serialize drawableSize updates
     // on renderQueue right before nextDrawable so resize/rotation NEVER races with Metal!
@@ -913,9 +910,7 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
     @autoreleasepool {
         // Serialize drawableSize updates strictly on renderQueue right before nextDrawable!
         // Exact 0.5px tolerance ensures 1:1 physical pixel mapping (never stretches lenticular mask!)
-        // 画布尺寸取叠加层自身（现在是整屏），视口矩形仍由 rectPx 告知 SDK
-        CGSize targetSz = CGSizeMake(MAX(2.0, round(overlay.bounds.size.width * overlay.contentsScale)),
-                                     MAX(2.0, round(overlay.bounds.size.height * overlay.contentsScale)));
+        CGSize targetSz = CGSizeMake(MAX(2.0, round(rectPx.size.width)), MAX(2.0, round(rectPx.size.height)));
         if (targetSz.width >= 2.0 && targetSz.height >= 2.0 &&
             (fabs(overlay.drawableSize.width - targetSz.width) >= 0.5 ||
              fabs(overlay.drawableSize.height - targetSz.height) >= 0.5)) {

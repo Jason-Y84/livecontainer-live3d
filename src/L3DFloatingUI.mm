@@ -144,6 +144,8 @@
 @property (nonatomic, strong) UISwitch *autoStopSwitch;
 @property (nonatomic, strong) UILabel *depthStrengthLabel;
 @property (nonatomic, strong) UISlider *depthStrengthSlider;
+@property (nonatomic, strong) UILabel *brightnessLabel;
+@property (nonatomic, strong) UISlider *brightnessSlider;
 @property (nonatomic, strong) UISwitch *eyeTrackSwitch;
 @property (nonatomic, strong) UISwitch *eyeDistSwitch;
 @property (nonatomic, strong) UISwitch *eyeAlertSwitch;
@@ -504,6 +506,30 @@
     [self.depthStrengthSlider addTarget:self action:@selector(onDepthStrengthCommit:) forControlEvents:(UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
     [s1 addArrangedSubview:self.depthStrengthSlider];
 
+    // 输出亮度补偿 (0.80 .. 1.80)：中性增益，三通道同倍率，绝不改色彩空间
+    UIStackView *bgHeader = [[UIStackView alloc] init];
+    bgHeader.axis = UILayoutConstraintAxisHorizontal;
+    bgHeader.alignment = UIStackViewAlignmentCenter;
+    UILabel *bgTitle = [[UILabel alloc] init];
+    bgTitle.text = @"亮度补偿";
+    bgTitle.textColor = [UIColor whiteColor];
+    bgTitle.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    self.brightnessLabel = [[UILabel alloc] init];
+    self.brightnessLabel.textColor = [UIColor colorWithRed:0.35 green:0.88 blue:1.0 alpha:1.0];
+    self.brightnessLabel.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightSemibold];
+    self.brightnessLabel.textAlignment = NSTextAlignmentRight;
+    [bgHeader addArrangedSubview:bgTitle];
+    [bgHeader addArrangedSubview:self.brightnessLabel];
+    [s1 addArrangedSubview:bgHeader];
+
+    self.brightnessSlider = [[UISlider alloc] init];
+    self.brightnessSlider.minimumValue = 0.8f;
+    self.brightnessSlider.maximumValue = 1.8f;
+    self.brightnessSlider.minimumTrackTintColor = [UIColor colorWithRed:0.14 green:0.72 blue:0.86 alpha:1.0];
+    [self.brightnessSlider addTarget:self action:@selector(onBrightnessChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.brightnessSlider addTarget:self action:@selector(onBrightnessCommit:) forControlEvents:(UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
+    [s1 addArrangedSubview:self.brightnessSlider];
+
     // 2. Eye Tracking Options
     [self addSectionHeader:@"人眼追踪"];
     UIStackView *s2 = nil;
@@ -511,7 +537,7 @@
     self.eyeTrackSwitch = [self addSwitchTo:s2 title:@"人眼跟踪" subtitle:@"前置摄像头实时追踪双眼位置与距离" action:@selector(onEyeTrackChanged:)];
     self.eyeDistSwitch  = [self addSwitchTo:s2 title:@"显示人眼距离" subtitle:@"在屏幕右上角显示实时观看距离 (mm)" action:@selector(onEyeDistChanged:)];
     self.eyeAlertSwitch = [self addSwitchTo:s2 title:@"距离过近提醒" subtitle:@"观看距离小于 300mm 时显示提示条" action:@selector(onEyeAlertChanged:)];
-    self.plusSwitch     = [self addSwitchTo:s2 title:@"Plus 子像素增强" subtitle:@"子像素交织提升亮度；参数缺失时会偏绿，可关闭对比" action:@selector(onPlusChanged:)];
+    self.plusSwitch     = [self addSwitchTo:s2 title:@"Plus 子像素增强" subtitle:@"对比用：切换后探针会各存一张输出图（probe_out_plus0/1），用于确认它是否改变交织密度" action:@selector(onPlusChanged:)];
 
     // 3. Calibration & Parameter Sync
     [self addSectionHeader:@"光栅校准与全局参数"];
@@ -560,6 +586,8 @@
     self.autoStopSwitch.on = e.autoStopWhenNoSurface;
     self.depthStrengthSlider.value = MAX(0.5f, MIN(5.0f, e.aiDepthStrength));
     self.depthStrengthLabel.text = [NSString stringWithFormat:@"%.1fx / 5.0", self.depthStrengthSlider.value];
+    self.brightnessSlider.value = MAX(0.8f, MIN(1.8f, e.brightnessGain));
+    self.brightnessLabel.text = [NSString stringWithFormat:@"%.2fx", self.brightnessSlider.value];
     self.eyeTrackSwitch.on = e.eyeTrackingEnabled;
     self.eyeDistSwitch.on = e.showEyeDistance;
     self.eyeAlertSwitch.on = e.showEyeDistanceAlert;
@@ -656,6 +684,18 @@
     float snapped = roundf(slider.value * 10.0f) / 10.0f;
     [[L3DEngine shared] setAiDepthStrength:snapped persist:YES];
     self.depthStrengthLabel.text = [NSString stringWithFormat:@"%.1fx / 5.0", snapped];
+}
+
+- (void)onBrightnessChanged:(UISlider *)slider {
+    float snapped = roundf(slider.value * 20.0f) / 20.0f;
+    [[L3DEngine shared] setBrightnessGain:snapped persist:NO];
+    self.brightnessLabel.text = [NSString stringWithFormat:@"%.2fx", snapped];
+}
+
+- (void)onBrightnessCommit:(UISlider *)slider {
+    float snapped = roundf(slider.value * 20.0f) / 20.0f;
+    [[L3DEngine shared] setBrightnessGain:snapped persist:YES];
+    self.brightnessLabel.text = [NSString stringWithFormat:@"%.2fx", snapped];
 }
 
 - (void)onEyeTrackChanged:(UISwitch *)sw {
