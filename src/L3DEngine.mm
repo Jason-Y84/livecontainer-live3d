@@ -984,7 +984,11 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
             NSString *dst = [cfgDir stringByAppendingPathComponent:fn];
             if ([fm fileExistsAtPath:dst]) continue;
             NSString *src = [resDir stringByAppendingPathComponent:fn];
-            if (![fm fileExistsAtPath:src]) continue;
+            if (![fm fileExistsAtPath:src]) {
+                // 这一行以前是静默跳过，导致“包内有原厂校准但没生效”完全看不出来
+                L3DDiagLog(@"SeedConfig %@ SKIP srcMissing resDir=%@", fn, resDir);
+                continue;
+            }
             BOOL ok = [fm copyItemAtPath:src toPath:dst error:nil];
             L3DDiagLog(@"SeedConfig %@ ok=%d -> %@", fn, (int)ok, dst);
         }
@@ -1948,6 +1952,56 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
     return self.isCalibrated;
 }
 
+- (BOOL)restoreBundledCalibration {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *resDir = L3DGetResourceDir();
+    NSArray<NSString *> *candidates = @[
+        [resDir stringByAppendingPathComponent:@"showpara.json"],
+        [[resDir stringByAppendingPathComponent:@"TDBundle.bundle"] stringByAppendingPathComponent:@"showpara.json"],
+        [[resDir stringByAppendingPathComponent:@"S3dapi.framework"] stringByAppendingPathComponent:@"showpara.json"],
+    ];
+    NSString *src = nil;
+    for (NSString *p in candidates) {
+        if ([fm fileExistsAtPath:p]) { src = p; break; }
+    }
+    if (!src) {
+        L3DDiagLog(@"restoreBundledCalibration: 包内 showpara.json 不存在，resDir=%@", resDir);
+        return NO;
+    }
+    NSData *data = [NSData dataWithContentsOfFile:src];
+    if (data.length < 32) {
+        L3DDiagLog(@"restoreBundledCalibration: 源文件过小 %lu bytes", (unsigned long)data.length);
+        return NO;
+    }
+
+    NSMutableArray<NSString *> *targets = [NSMutableArray array];
+    if (L3DGetSharedConfigDir().length) [targets addObject:L3DGetSharedConfigDir()];
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    if (docs.length) [targets addObject:docs];
+
+    BOOL any = NO;
+    for (NSString *dir in targets) {
+        NSString *dst = [dir stringByAppendingPathComponent:@"showpara.json"];
+        // 覆盖前备份，避免原厂参数被校准流程永久冲掉
+        if ([fm fileExistsAtPath:dst]) {
+            NSString *bak = [dir stringByAppendingPathComponent:@"showpara.prev.json"];
+            [fm removeItemAtPath:bak error:nil];
+            [fm copyItemAtPath:dst toPath:bak error:nil];
+        }
+        BOOL ok = [data writeToFile:dst atomically:YES];
+        L3DDiagLog(@"restoreBundledCalibration -> %@ ok=%d bytes=%lu", dst, (int)ok, (unsigned long)data.length);
+        if (ok) any = YES;
+    }
+    if (!any) return NO;
+
+    // 包内参数里带着 UUID，重建时会被 readUUIDFromLocalConfig 读出来并写入 Keychain
+    [self reloadAfterCalibrationSync];
+    Class apiCls = L3DGetMS3DApiClass();
+    BOOL check = (apiCls && [apiCls respondsToSelector:@selector(checkADJustData)]) ? [(id)apiCls checkADJustData] : NO;
+    L3DDiagLog(@"restoreBundledCalibration done checkADJustData=%d", (int)check);
+    return YES;
+}
+
 // 校准完成后把 SDK 内部参数导出再导回，让 SDK 自己写出 showpara.json + Keychain UUID
 - (void)persistCalibrationToLocalFiles {
     NSString *p = [self exportCurrentParamsString];
@@ -1993,6 +2047,13 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
     for (NSString *dir in @[L3DGetSharedConfigDir() ?: @"", docs ?: @""]) {
         if (!dir.length) continue;
         NSString *path = [dir stringByAppendingPathComponent:@"showpara.json"];
+        // 覆盖前备份：自动校准会把 SDK 内存参数写回，容易把包内原厂校准冲掉
+        NSFileManager *fm = [NSFileManager defaultManager];
+        if ([fm fileExistsAtPath:path]) {
+            NSString *bak = [dir stringByAppendingPathComponent:@"showpara.prev.json"];
+            [fm removeItemAtPath:bak error:nil];
+            [fm copyItemAtPath:path toPath:bak error:nil];
+        }
         BOOL ok = [json writeToFile:path atomically:YES];
         L3DDiagLog(@"writeShowpara -> %@ ok=%d bytes=%lu", path, (int)ok, (unsigned long)json.length);
         if (ok) any = YES;

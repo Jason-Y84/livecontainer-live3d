@@ -584,6 +584,15 @@
     [calRow addArrangedSubview:[self makePillButton:@"3D饭同步" color:[UIColor systemTealColor] tag:0 action:@selector(onSync3DFan)]];
     [s4 addArrangedSubview:calRow];
 
+    // 一键恢复包内自带的原厂校准（RoundW/BaseLcdCover/LcdCot 均为本机本膜实测值）。
+    // 自动校准会把 showpara.json 覆盖成 SDK 内存里的参数，这条能随时切回来做 A/B。
+    UIStackView *restoreRow = [[UIStackView alloc] init];
+    restoreRow.axis = UILayoutConstraintAxisHorizontal;
+    restoreRow.spacing = 6;
+    restoreRow.distribution = UIStackViewDistributionFillEqually;
+    [restoreRow addArrangedSubview:[self makePillButton:@"恢复包内校准" color:[UIColor systemGreenColor] tag:0 action:@selector(onRestoreBundledCalib)]];
+    [s4 addArrangedSubview:restoreRow];
+
     UIStackView *ioRow = [[UIStackView alloc] init];
     ioRow.axis = UILayoutConstraintAxisHorizontal;
     ioRow.spacing = 6;
@@ -775,6 +784,17 @@
 
 - (void)onSync3DFan {
     L3DRequest3DFanSync(self);
+}
+
+- (void)onRestoreBundledCalib {
+    BOOL ok = [[L3DEngine shared] restoreBundledCalibration];
+    if (ok) {
+        [self showAlert:@"已恢复包内校准"
+                message:@"已用包内自带的原厂参数覆盖 showpara.json（原文件已备份为 showpara.prev.json），并重建了 3D 引擎。请重新开关一次 3D 后对比亮度。"];
+    } else {
+        [self showAlert:@"恢复失败"
+                message:@"包内 Live3DResources/showpara.json 不存在或写入失败。请把该文件放回 App 的 Frameworks/Live3DResources 目录后重试。"];
+    }
 }
 
 - (void)onExportParams {

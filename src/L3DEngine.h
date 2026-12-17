@@ -92,6 +92,10 @@ void L3DRefreshCachedScreenOrientation(void);
 // 把参数字符串按官方结构写成 showpara.json（SDK 自身写盘失效时的兜底）
 - (BOOL)writeCalibrationFileFromParamsString:(NSString *)params;
 - (nullable NSString *)readUUIDFromLocalConfig;
+// 用包内 Live3DResources/showpara.json（本机本膜原厂校准：RoundW/BaseLcdCover/LcdCot）
+// 覆盖当前配置目录里的参数，原文件备份为 showpara.prev.json，然后重建引擎。
+// 自动校准会把 showpara 覆盖成 SDK 内存参数，这个方法用于随时切回原厂值做对比。
+- (BOOL)restoreBundledCalibration;
 
 // Called by Video/Metal/PtCore hooks whenever a synthesizable video or 3D surface is active
 - (void)noteSynthesizableSurfaceActivity;
