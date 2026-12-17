@@ -698,7 +698,7 @@ static BOOL L3DSaveTexturePNG(id<MTLTexture> tex, NSString *path, id<MTLDevice> 
     return ok;
 }
 
-static double L3DProbeMeanLuma(id<MTLTexture> tex, id<MTLDevice> dev, id<MTLCommandQueue> queue) {
+static double L3DProbeMeanLuma(id<MTLTexture> tex, id<MTLDevice> dev, id<MTLCommandQueue> queue, double *blackPctOut) {
     if (!tex || !dev || !queue) return -1.0;
     NSUInteger w = tex.width, h = tex.height;
     if (w < 2 || h < 2) return -1.0;
@@ -723,14 +723,18 @@ static double L3DProbeMeanLuma(id<MTLTexture> tex, id<MTLDevice> dev, id<MTLComm
     const uint8_t *p = (const uint8_t *)buf.contents;
     double sum = 0;
     NSUInteger n = 0;
+    NSUInteger black = 0;
     for (NSUInteger y = 0; y < h; y += 8) {
         const uint8_t *row = p + y * bpr;
         for (NSUInteger x = 0; x < w; x += 8) {
             const uint8_t *px = row + x * 4;  // BGRA8
-            sum += 0.0722 * px[0] + 0.7152 * px[1] + 0.2126 * px[2];
+            double lum = 0.0722 * px[0] + 0.7152 * px[1] + 0.2126 * px[2];
+            sum += lum;
+            if (px[0] <= 8 && px[1] <= 8 && px[2] <= 8) black++;
             n++;
         }
     }
+    if (blackPctOut) *blackPctOut = n ? (100.0 * (double)black / (double)n) : -1.0;
     return n ? (sum / (double)n) : -1.0;
 }
 
@@ -884,6 +888,21 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
     }
 
     NSString *savedUUID = [self readUUIDFromLocalConfig];
+    // 重签安装会重建 App 容器，配置目录被清空；这里从包内资源回填校准参数，避免每次重装都丢参数
+    {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *cfgDir = L3DGetSharedConfigDir();
+        NSString *resDir = L3DGetResourceDir();
+        for (NSString *fn in @[@"showpara.json", @"para.json"]) {
+            NSString *dst = [cfgDir stringByAppendingPathComponent:fn];
+            if ([fm fileExistsAtPath:dst]) continue;
+            NSString *src = [resDir stringByAppendingPathComponent:fn];
+            if (![fm fileExistsAtPath:src]) continue;
+            BOOL ok = [fm copyItemAtPath:src toPath:dst error:nil];
+            L3DDiagLog(@"SeedConfig %@ ok=%d -> %@", fn, (int)ok, dst);
+        }
+        if (!savedUUID.length) savedUUID = [self readUUIDFromLocalConfig];
+    }
     L3DPersistKeychainUUID(savedUUID);
     L3DSetSpoofBundleIDOnCurrentThread(YES);
     int ret = -1;
@@ -1274,11 +1293,12 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
     // 量化探针：比较输入帧与交织输出（含黑列）的平均亮度，用于定位整体变暗
     NSUInteger probeAt = self.renderedFrameCount + 1;
     if (!forCalibMode && (probeAt == 30 || probeAt == 60 || probeAt == 120)) {
-        double lumaIn = L3DProbeMeanLuma(texToRender, dev, self.swapBlitQueue);
-        double lumaOut = L3DProbeMeanLuma(drawable.texture, dev, self.swapBlitQueue);
-        L3DDiagLog(@"LumaProbe frame=%lu in=%.1f out=%.1f ratio=%.3f",
+        double blackIn = -1.0, blackOut = -1.0;
+        double lumaIn = L3DProbeMeanLuma(texToRender, dev, self.swapBlitQueue, &blackIn);
+        double lumaOut = L3DProbeMeanLuma(drawable.texture, dev, self.swapBlitQueue, &blackOut);
+        L3DDiagLog(@"LumaProbe frame=%lu in=%.1f out=%.1f ratio=%.3f blackOut=%.1f%%",
                    (unsigned long)probeAt, lumaIn, lumaOut,
-                   (lumaIn > 0.5) ? (lumaOut / lumaIn) : -1.0);
+                   (lumaIn > 0.5) ? (lumaOut / lumaIn) : -1.0, blackOut);
         if (probeAt == 30) {
             NSString *dir = L3DGetSharedConfigDir();
             NSString *pIn = [dir stringByAppendingPathComponent:@"probe_input.png"];
