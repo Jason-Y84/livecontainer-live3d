@@ -78,6 +78,8 @@ void L3DRefreshCachedScreenOrientation(void);
 
 - (BOOL)ensureInitializedWithDevice:(id<MTLDevice>)device;
 - (void)reloadAfterCalibrationSync;
+// 校准完成后导出 SDK 参数并回灌，让 SDK 自己写出本地 showpara.json + Keychain UUID
+- (void)persistCalibrationToLocalFiles;
 - (nullable NSString *)readUUIDFromLocalConfig;
 
 // Called by Video/Metal/PtCore hooks whenever a synthesizable video or 3D surface is active

@@ -790,6 +790,16 @@ static NSString *L3DFindUUIDInJSONObject(id obj) {
                    (unsigned long)adParams.length,
                    kcUUID.length ? kcUUID : @"(none)",
                    adParams.length > 120 ? [adParams substringToIndex:120] : (adParams ?: @"(none)"));
+
+        NSString *docsRoot = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        NSFileManager *listFm = [NSFileManager defaultManager];
+        L3DDiagLog(@"ConfigDir(%@) = %@", L3DGetSharedConfigDir(),
+                   [listFm contentsOfDirectoryAtPath:L3DGetSharedConfigDir() error:nil]);
+        L3DDiagLog(@"Documents root = %@", [listFm contentsOfDirectoryAtPath:docsRoot error:nil]);
+        L3DDiagLog(@"Documents root showpara=%d para=%d words=%d",
+                   (int)[listFm fileExistsAtPath:[docsRoot stringByAppendingPathComponent:@"showpara.json"]],
+                   (int)[listFm fileExistsAtPath:[docsRoot stringByAppendingPathComponent:@"para.json"]],
+                   (int)[listFm fileExistsAtPath:[docsRoot stringByAppendingPathComponent:@"words.json"]]);
     }
 
     if (ret <= 0) {
@@ -1547,6 +1557,20 @@ static NSString *L3DFindUUIDInJSONObject(id obj) {
         return [self apply3DFanParamsString:p];
     }
     return self.isCalibrated;
+}
+
+// 校准完成后把 SDK 内部参数导出再导回，让 SDK 自己写出 showpara.json + Keychain UUID
+- (void)persistCalibrationToLocalFiles {
+    NSString *p = [self exportCurrentParamsString];
+    L3DDiagLog(@"persistCalibration getParams len=%lu head=%@",
+               (unsigned long)p.length,
+               p.length > 80 ? [p substringToIndex:80] : (p ?: @"(none)"));
+    if (p.length > 8) {
+        BOOL ok = [self apply3DFanParamsString:p];
+        L3DDiagLog(@"persistCalibration flushParams ok=%d", (int)ok);
+        if (ok) return;
+    }
+    [self reloadAfterCalibrationSync];
 }
 
 @end
