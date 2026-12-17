@@ -925,12 +925,8 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
     double loadedCot  = [api respondsToSelector:@selector(getLcdCotB)] ? [api getLcdCotB] : 0.0;
     L3DDiagLog(@"MS3DApi init ret=%d device=%@ uuid=%@ calibrated=%d move=%.6f cot=%.6f",
                ret, device.name, savedUUID ?: @"(none)", (int)self.isCalibrated, loadedMove, loadedCot);
-    double loadedCotA = [api respondsToSelector:@selector(getLcdCotA)] ? [api getLcdCotA] : 0.0;
-    double loadedWP   = [api respondsToSelector:@selector(getLcdWp)] ? [api getLcdWp] : 0.0;
-    double loadedD    = [api respondsToSelector:@selector(getLcdD)] ? [api getLcdD] : 0.0;
-    double loadedSaveMove = [api respondsToSelector:@selector(GetSaveUserMove)] ? [api GetSaveUserMove] : 0.0;
-    L3DDiagLog(@"S3DParam cotA=%.6f cotB=%.6f wp=%.6f d=%.6f userMove=%.6f saveMove=%.6f",
-               loadedCotA, loadedCot, loadedWP, loadedD, loadedMove, loadedSaveMove);
+    // 注意：不要在这里调用 getLcdCotA/getLcdWp/getLcdD——InitMetal 返回 1 时内部 S3DParam
+    // 仍可能未构造，直接解引用会 SIGSEGV（S3DParam::GetLcdWp, far=0xa8）。
 
     // ADJust（光学屏/贴膜参数）是否可用，决定 S3dapi 走校准还是未校准分支
     if (apiCls) {
