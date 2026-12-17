@@ -1087,6 +1087,13 @@ static NSString *L3DFindUUIDInJSONObject(id obj) {
         L3DDiagLog(@"SetTextureMixParam ret=%d backend=%@ in=%dx%d drw=%dx%d scr=%dx%d view=(%d,%d,%dx%d) fmt=%lu ori=%d sc=%d inType=%d swap=%d",
                    mixRet, backendName, inW, inH, drawW, drawH, screenW, screenH,
                    viewX, viewY, viewW, viewH, (unsigned long)fmt, orientation, mixScaleType, inType, (int)self.swapEyes);
+
+        // SetTextureMixParam 可能重置内部增强状态，这里重新打开并回读，确认 Plus 模式真的生效
+        if ([self.api respondsToSelector:@selector(setPlusMode:)]) {
+            [self.api setPlusMode:YES];
+        }
+        BOOL plusNow = [self.api respondsToSelector:@selector(getPlusMode)] ? [self.api getPlusMode] : NO;
+        L3DDiagLog(@"PlusMode get=%d", (int)plusNow);
         self.lastDrawW = drawW;
         self.lastDrawH = drawH;
         self.lastScaleType = mixScaleType;
