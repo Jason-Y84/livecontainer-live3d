@@ -287,6 +287,10 @@
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    // 面板是 Alert 级别的独立窗口，会整体盖住宿主窗口。被遮挡期间系统会降低合成优先级，
+    // 我们的 CAMetalLayer 更难拿到 drawable，若仍按解码帧全速驱动就会不断空转+丢帧，
+    // 表现就是“面板打开时后面的画面一卡一卡”。这里通知引擎把合成降到 ~15Hz。
+    [L3DEngine shared].uiPanelVisible = YES;
     // 从校准等全屏页面返回时 viewWillDisappear 已停掉定时器，这里恢复，否则「校准」状态会一直停在旧值
     [self refreshStatus];
     if (!self.statusTimer) {
@@ -300,6 +304,7 @@
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    [L3DEngine shared].uiPanelVisible = NO;
     [self.statusTimer invalidate];
     self.statusTimer = nil;
     if (self.isBeingDismissed && self.onDismissBlock) {

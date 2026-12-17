@@ -292,6 +292,14 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
             return;
         }
     }
+    // 控制面板打开时降到 ~15Hz：面板是 Alert 级窗口，盖住宿主后 CA 会降低合成优先级，
+    // CAMetalLayer 更难拿到 drawable；继续全速提交只会空转+丢帧，反而看起来一卡一卡。
+    if ([L3DEngine shared].uiPanelVisible) {
+        double prevSub = gLastVTRenderSubmitTime.load(std::memory_order_relaxed);
+        if ((nowT - prevSub) < (1.0 / 15.0)) {
+            return;
+        }
+    }
 
     // Never block vtDecodeQueue: drop ONLY the 3D render if previous frame is still rendering!
     if (gVTRenderInFlight.load(std::memory_order_acquire) &&
