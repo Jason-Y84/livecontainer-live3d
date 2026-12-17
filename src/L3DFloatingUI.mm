@@ -789,11 +789,10 @@
 - (void)onRestoreBundledCalib {
     BOOL ok = [[L3DEngine shared] restoreBundledCalibration];
     if (ok) {
-        [self showAlert:@"已恢复包内校准"
-                message:@"已用包内自带的原厂参数覆盖 showpara.json（原文件已备份为 showpara.prev.json），并重建了 3D 引擎。请重新开关一次 3D 后对比亮度。"];
+        [self showAlert:@"已恢复官方校准参数"
+                message:@"已用内嵌的官方参数（RoundW 373 / LcdCot 0.2838）覆盖 showpara.json，原文件备份为 showpara.prev.json，并重建了 3D 引擎。请重新开关一次 3D 后对比亮度。"];
     } else {
-        [self showAlert:@"恢复失败"
-                message:@"包内 Live3DResources/showpara.json 不存在或写入失败。请把该文件放回 App 的 Frameworks/Live3DResources 目录后重试。"];
+        [self showAlert:@"恢复失败" message:@"写入 showpara.json 失败（配置目录不可写）。"];
     }
 }
 

@@ -1,4 +1,5 @@
 ﻿#import "L3DEngine.h"
+#import "L3DOfficialParams.h"
 #import "L3DDepthEngine.h"
 #import "L3DFloatingUI.h"
 #import "L3DMetalHook.h"
@@ -1964,22 +1965,38 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
 - (BOOL)restoreBundledCalibration {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *resDir = L3DGetResourceDir();
+    NSString *rootDir = L3DGetTweakRootDir();
+    // 注入方式不同，dylib 落点和资源目录差别很大，这里把所有可能位置都找一遍
     NSArray<NSString *> *candidates = @[
         [resDir stringByAppendingPathComponent:@"showpara.json"],
+        [rootDir stringByAppendingPathComponent:@"showpara.json"],
+        [[rootDir stringByAppendingPathComponent:@"Live3DResources"] stringByAppendingPathComponent:@"showpara.json"],
+        [[rootDir stringByAppendingPathComponent:@"Frameworks/Live3DResources"] stringByAppendingPathComponent:@"showpara.json"],
+        [[rootDir stringByAppendingPathComponent:@".."] stringByAppendingPathComponent:@"showpara.json"],
         [[resDir stringByAppendingPathComponent:@"TDBundle.bundle"] stringByAppendingPathComponent:@"showpara.json"],
         [[resDir stringByAppendingPathComponent:@"S3dapi.framework"] stringByAppendingPathComponent:@"showpara.json"],
+        [L3DGetSharedConfigDir() stringByAppendingPathComponent:@"showpara.json.bundled"],
     ];
-    NSString *src = nil;
+    NSData *data = nil;
     for (NSString *p in candidates) {
-        if ([fm fileExistsAtPath:p]) { src = p; break; }
+        BOOL exists = [fm fileExistsAtPath:p];
+        L3DDiagLog(@"restoreBundledCalibration probe %@ exists=%d", p, (int)exists);
+        if (exists) {
+            data = [NSData dataWithContentsOfFile:p];
+            if (data.length >= 32) {
+                L3DDiagLog(@"restoreBundledCalibration 使用文件 %@ (%lu bytes)", p, (unsigned long)data.length);
+                break;
+            }
+            data = nil;
+        }
     }
-    if (!src) {
-        L3DDiagLog(@"restoreBundledCalibration: 包内 showpara.json 不存在，resDir=%@", resDir);
-        return NO;
+    if (!data) {
+        // 兜底：官方参数直接内嵌在 dylib 里，不依赖任何外部文件
+        data = [kL3DOfficialShowparaJSON dataUsingEncoding:NSUTF8StringEncoding];
+        L3DDiagLog(@"restoreBundledCalibration 未找到外部文件，改用内嵌官方参数 (%lu bytes)", (unsigned long)data.length);
     }
-    NSData *data = [NSData dataWithContentsOfFile:src];
     if (data.length < 32) {
-        L3DDiagLog(@"restoreBundledCalibration: 源文件过小 %lu bytes", (unsigned long)data.length);
+        L3DDiagLog(@"restoreBundledCalibration: 参数数据无效");
         return NO;
     }
 
