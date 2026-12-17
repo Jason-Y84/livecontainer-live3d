@@ -266,6 +266,50 @@ static void L3DSyncKeepAwakeMediaAssertion(BOOL wantActive) {
     [[L3DKeepAwakePlayer shared] setActive:wantActive];
 }
 
+// ============================================================================
+// 屏幕亮度补偿（不是像素补偿！）
+// 实测结论：同一画面，把 iPhone 系统亮度拉到最大，颜色与亮度就恢复正常。
+// 原因是光栅膜只点亮约 72% 的子像素（Plus 子像素交织更少），面板发光量偏低，
+// 环境光在膜面上的反射占比升高 -> 画面发灰/偏色。这种问题只能靠“提高面板发光”
+// 解决；在像素上乘增益只会把本来就亮的区域推爆（泛白）。
+// ============================================================================
+static std::atomic<bool> gScreenBrightnessOverridden{false};
+static std::atomic<bool> gScreenBrightnessBoostOn{true};
+static CGFloat gSavedScreenBrightness = -1.0;
+static CGFloat gTargetScreenBrightness = 1.0;
+
+static void L3DApplyScreenBrightnessBoost(BOOL wantBoost) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            L3DApplyScreenBrightnessBoost(wantBoost);
+        });
+        return;
+    }
+    UIScreen *scr = [UIScreen mainScreen];
+    if (!scr) return;
+
+    BOOL active = wantBoost && !gAppInBackground.load(std::memory_order_acquire);
+    if (active) {
+        if (!gScreenBrightnessOverridden.load(std::memory_order_acquire)) {
+            gSavedScreenBrightness = scr.brightness;
+            gScreenBrightnessOverridden.store(true, std::memory_order_release);
+            L3DDiagLog(@"ScreenBrightness override ON: saved=%.2f target=%.2f", gSavedScreenBrightness, gTargetScreenBrightness);
+        }
+        CGFloat target = MAX(0.0, MIN(1.0, gTargetScreenBrightness));
+        if (fabs(scr.brightness - target) > 0.01) {
+            scr.brightness = target;
+        }
+    } else if (gScreenBrightnessOverridden.load(std::memory_order_acquire)) {
+        gScreenBrightnessOverridden.store(false, std::memory_order_release);
+        CGFloat restore = gSavedScreenBrightness;
+        gSavedScreenBrightness = -1.0;
+        if (restore >= 0.0 && fabs(scr.brightness - restore) > 0.01) {
+            scr.brightness = restore;
+            L3DDiagLog(@"ScreenBrightness override OFF: restored=%.2f", restore);
+        }
+    }
+}
+
 static void L3DApplyEffectiveIdleTimerDisabled(BOOL forceRefresh) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -291,6 +335,9 @@ static void L3DApplyEffectiveIdleTimerDisabled(BOOL forceRefresh) {
 
     // Kernel/mediaserverd video-only PreventUserIdleDisplaySleep assertion (works in LiveContainer + front camera!)
     L3DSyncKeepAwakeMediaAssertion(wantKeepAwake);
+
+    // 面板亮度：光栅只点亮部分子像素，暗屏下环境反射会盖过画面，必须抬亮度
+    L3DApplyScreenBrightnessBoost(wantKeepAwake && gScreenBrightnessBoostOn.load(std::memory_order_acquire));
 
     if (gLastLoggedIdleDesired != (int)desired) {
         gLastLoggedIdleDesired = (int)desired;
@@ -477,8 +524,12 @@ static NSString *const kL3DBoostMSL =
         _plusModeEnabled = YES;               // 官方3D效果增强默认开启
         _aiDepthStrength = 2.0f;              // Depth Anything V2 立体深度强度 (0.5 ~ 5.0)
         _atomicAiDepthStrength.store(2.0f, std::memory_order_relaxed);
-        _brightnessGain = 1.0f;               // 亮度补偿默认关闭，由用户按实际膜效果调
+        _brightnessGain = 1.0f;               // 像素增益默认关闭（过高会泛白），亮度靠屏幕亮度补偿
         _atomicBrightnessGain.store(1.0f, std::memory_order_relaxed);
+        _screenBrightnessBoost = YES;         // 3D 合成时抬屏幕亮度（实测最有效、无色偏）
+        _screenBrightnessTarget = 1.0f;
+        gScreenBrightnessBoostOn.store(true, std::memory_order_release);
+        gTargetScreenBrightness = 1.0;
         _isCalibrating = NO;
         _initReturnCode = -99;
         _lastRenderBackend = @"未检测到画面";
@@ -887,6 +938,15 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
         _brightnessGain = g;
         _atomicBrightnessGain.store(g, std::memory_order_relaxed);
     }
+    if (dict[@"screenBrightnessBoost"]) {
+        _screenBrightnessBoost = [dict[@"screenBrightnessBoost"] boolValue];
+        gScreenBrightnessBoostOn.store(_screenBrightnessBoost, std::memory_order_release);
+    }
+    if (dict[@"screenBrightnessTarget"]) {
+        float t = MAX(0.5f, MIN(1.0f, [dict[@"screenBrightnessTarget"] floatValue]));
+        _screenBrightnessTarget = t;
+        gTargetScreenBrightness = t;
+    }
 }
 
 - (void)saveSharedPreferences {
@@ -900,6 +960,8 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
         @"showEyeDistanceAlert": @(self.showEyeDistanceAlert),
         @"aiDepthStrength": @(self.aiDepthStrength),
         @"brightnessGain": @(self.brightnessGain),
+        @"screenBrightnessBoost": @(self.screenBrightnessBoost),
+        @"screenBrightnessTarget": @(self.screenBrightnessTarget),
     };
     [dict writeToFile:[self prefsFilePath] atomically:YES];
 }
@@ -1519,6 +1581,23 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
         [self saveSharedPreferences];
         L3DDiagLog(@"BrightnessGain -> %.2f", clamped);
     }
+}
+
+// 屏幕亮度补偿开关 / 目标亮度：改完立刻生效（3D 中）或立刻恢复（非 3D）
+- (void)setScreenBrightnessBoost:(BOOL)screenBrightnessBoost {
+    _screenBrightnessBoost = screenBrightnessBoost;
+    gScreenBrightnessBoostOn.store(screenBrightnessBoost, std::memory_order_release);
+    [self saveSharedPreferences];
+    L3DDiagLog(@"ScreenBrightnessBoost -> %d", (int)screenBrightnessBoost);
+    L3DApplyEffectiveIdleTimerDisabled(YES);
+}
+
+- (void)setScreenBrightnessTarget:(float)screenBrightnessTarget {
+    float t = MAX(0.5f, MIN(1.0f, screenBrightnessTarget));
+    _screenBrightnessTarget = t;
+    gTargetScreenBrightness = t;
+    [self saveSharedPreferences];
+    L3DApplyEffectiveIdleTimerDisabled(YES);
 }
 
 // 送入 S3dapi 之前的中性亮度补偿（三通道同倍率，不可能产生色偏）

@@ -59,6 +59,10 @@ void L3DRefreshCachedScreenOrientation(void);
 // 这里在送入 S3dapi 之前对 RGB 三通道做同倍率中性增益，绝不改动色彩空间，
 // 所以不可能产生色偏（历史上把叠加层改成 sRGB 会二次 gamma -> 绿色纱）。
 @property (nonatomic, assign) float brightnessGain;
+// 3D 合成时把 iPhone 屏幕亮度抬到 screenBrightnessTarget（退出 3D / 退到后台自动恢复宿主亮度）。
+// 这才是“暗”的正确补偿：光栅只点亮部分子像素，暗屏下环境反射盖过画面 -> 发灰偏色。
+@property (nonatomic, assign) BOOL screenBrightnessBoost;      // 默认 YES
+@property (nonatomic, assign) float screenBrightnessTarget;    // 0.5 ~ 1.0，默认 1.0
 
 // When YES, normal app video/game hooks pause S3dapi rendering so calibration has exclusive access
 @property (nonatomic, assign) BOOL isCalibrating;

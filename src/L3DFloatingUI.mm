@@ -146,6 +146,9 @@
 @property (nonatomic, strong) UISlider *depthStrengthSlider;
 @property (nonatomic, strong) UILabel *brightnessLabel;
 @property (nonatomic, strong) UISlider *brightnessSlider;
+@property (nonatomic, strong) UISwitch *screenBrightSwitch;
+@property (nonatomic, strong) UILabel *screenBrightLabel;
+@property (nonatomic, strong) UISlider *screenBrightSlider;
 @property (nonatomic, strong) UISwitch *eyeTrackSwitch;
 @property (nonatomic, strong) UISwitch *eyeDistSwitch;
 @property (nonatomic, strong) UISwitch *eyeAlertSwitch;
@@ -511,7 +514,7 @@
     bgHeader.axis = UILayoutConstraintAxisHorizontal;
     bgHeader.alignment = UIStackViewAlignmentCenter;
     UILabel *bgTitle = [[UILabel alloc] init];
-    bgTitle.text = @"亮度补偿";
+    bgTitle.text = @"亮度补偿（像素增益）";
     bgTitle.textColor = [UIColor whiteColor];
     bgTitle.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
     self.brightnessLabel = [[UILabel alloc] init];
@@ -529,6 +532,34 @@
     [self.brightnessSlider addTarget:self action:@selector(onBrightnessChanged:) forControlEvents:UIControlEventValueChanged];
     [self.brightnessSlider addTarget:self action:@selector(onBrightnessCommit:) forControlEvents:(UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
     [s1 addArrangedSubview:self.brightnessSlider];
+
+    // 屏幕亮度补偿（真正解决“暗”的手段）：3D 激活时把面板亮度抬到目标值，退出自动恢复
+    self.screenBrightSwitch = [self addSwitchTo:s1
+                                          title:@"3D 时提高屏幕亮度"
+                                       subtitle:@"光栅只点亮部分子像素，暗屏下环境反射会盖过画面；抬面板亮度最有效且不泛白，退出 3D 自动恢复"
+                                         action:@selector(onScreenBrightBoostChanged:)];
+
+    UIStackView *sbHeader = [[UIStackView alloc] init];
+    sbHeader.axis = UILayoutConstraintAxisHorizontal;
+    sbHeader.alignment = UIStackViewAlignmentCenter;
+    UILabel *sbTitle = [[UILabel alloc] init];
+    sbTitle.text = @"目标屏幕亮度";
+    sbTitle.textColor = [UIColor whiteColor];
+    sbTitle.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    self.screenBrightLabel = [[UILabel alloc] init];
+    self.screenBrightLabel.textColor = [UIColor colorWithRed:0.35 green:0.88 blue:1.0 alpha:1.0];
+    self.screenBrightLabel.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightSemibold];
+    self.screenBrightLabel.textAlignment = NSTextAlignmentRight;
+    [sbHeader addArrangedSubview:sbTitle];
+    [sbHeader addArrangedSubview:self.screenBrightLabel];
+    [s1 addArrangedSubview:sbHeader];
+
+    self.screenBrightSlider = [[UISlider alloc] init];
+    self.screenBrightSlider.minimumValue = 0.5f;
+    self.screenBrightSlider.maximumValue = 1.0f;
+    self.screenBrightSlider.minimumTrackTintColor = [UIColor colorWithRed:0.14 green:0.72 blue:0.86 alpha:1.0];
+    [self.screenBrightSlider addTarget:self action:@selector(onScreenBrightTargetChanged:) forControlEvents:UIControlEventValueChanged];
+    [s1 addArrangedSubview:self.screenBrightSlider];
 
     // 2. Eye Tracking Options
     [self addSectionHeader:@"人眼追踪"];
@@ -588,6 +619,10 @@
     self.depthStrengthLabel.text = [NSString stringWithFormat:@"%.1fx / 5.0", self.depthStrengthSlider.value];
     self.brightnessSlider.value = MAX(0.8f, MIN(1.8f, e.brightnessGain));
     self.brightnessLabel.text = [NSString stringWithFormat:@"%.2fx", self.brightnessSlider.value];
+    self.screenBrightSwitch.on = e.screenBrightnessBoost;
+    self.screenBrightSlider.value = MAX(0.5f, MIN(1.0f, e.screenBrightnessTarget));
+    self.screenBrightLabel.text = [NSString stringWithFormat:@"%.0f%%", self.screenBrightSlider.value * 100.0f];
+    self.screenBrightSlider.enabled = e.screenBrightnessBoost;
     self.eyeTrackSwitch.on = e.eyeTrackingEnabled;
     self.eyeDistSwitch.on = e.showEyeDistance;
     self.eyeAlertSwitch.on = e.showEyeDistanceAlert;
@@ -696,6 +731,17 @@
     float snapped = roundf(slider.value * 20.0f) / 20.0f;
     [[L3DEngine shared] setBrightnessGain:snapped persist:YES];
     self.brightnessLabel.text = [NSString stringWithFormat:@"%.2fx", snapped];
+}
+
+- (void)onScreenBrightBoostChanged:(UISwitch *)sw {
+    [L3DEngine shared].screenBrightnessBoost = sw.on;
+    self.screenBrightSlider.enabled = sw.on;
+}
+
+- (void)onScreenBrightTargetChanged:(UISlider *)slider {
+    float snapped = roundf(slider.value * 20.0f) / 20.0f;
+    [L3DEngine shared].screenBrightnessTarget = snapped;
+    self.screenBrightLabel.text = [NSString stringWithFormat:@"%.0f%%", snapped * 100.0f];
 }
 
 - (void)onEyeTrackChanged:(UISwitch *)sw {
