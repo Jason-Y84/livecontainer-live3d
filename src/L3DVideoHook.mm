@@ -815,22 +815,35 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
         while (rootLayer.superlayer) rootLayer = rootLayer.superlayer;
     }
 
-    // PenTile OLED 光栅要求 1:1 像素对齐：把叠加层原点与尺寸吸附到整数物理像素，
-    // 任何 0.5px 偏移或 1px 拉伸都会让 CoreAnimation 在 R/G/B 子像素列上做双线性重采样，
-    // 表现正是“显示发绿、无 3D 效果”。
-    // 视频视口矩形（屏幕物理像素坐标）：仅用于告诉 SDK 内容该画在哪（viewRectPx）
-    CGRect rawRectInRoot = [ownerLayer convertRect:targetFrame toLayer:rootLayer];
-    CGFloat pxX = round(rawRectInRoot.origin.x * scale);
-    CGFloat pxY = round(rawRectInRoot.origin.y * scale);
-    CGFloat pxW = MAX(2.0, round(rawRectInRoot.size.width * scale));
-    CGFloat pxH = MAX(2.0, round(rawRectInRoot.size.height * scale));
-    CGRect snappedRootRect = CGRectMake(pxX / scale, pxY / scale, pxW / scale, pxH / scale);
+    // 与官方 V3DMTKView 完全一致：叠加层画布 = 整屏，视口矩形 = 整屏。
+    // 原理：S3dapi 的光栅模板按物理屏宽(drawWidth=displaywidth)生成每个子像素的左右眼权重，
+    // 并把模板 A<0.1 的子像素整列写成 0（物理黑矩阵）。只有画布与整屏同尺寸、同相位时，
+    // 被判黑的列才恰好等于真实黑矩阵（官方实测 ~5.6%）。若画布缩到视频矩形(2096 宽)，
+    // 图案被横向错相 2556/2096=1.22 倍，被判黑的列会涨到 ~28%，整屏凭空少掉 1/4 的光。
+    // 内容自身的黑边交给 SDK 的 outscaleType(标准=保持纵横比) 去 letterbox。
+    CGRect rootBounds = rootLayer.bounds;
+    CGFloat pxX = 0.0;
+    CGFloat pxY = 0.0;
+    CGFloat pxW = MAX(2.0, round(rootBounds.size.width * scale));
+    CGFloat pxH = MAX(2.0, round(rootBounds.size.height * scale));
+    CGRect snappedRootRect = CGRectMake(0, 0, pxW / scale, pxH / scale);
     CGRect snappedOverlayFrame = [rootLayer convertRect:snappedRootRect toLayer:ownerLayer];
     if (CGRectIsNull(snappedOverlayFrame) || CGRectIsInfinite(snappedOverlayFrame) ||
         !isfinite(snappedOverlayFrame.origin.x) || !isfinite(snappedOverlayFrame.origin.y) ||
         !isfinite(snappedOverlayFrame.size.width) || !isfinite(snappedOverlayFrame.size.height) ||
         snappedOverlayFrame.size.width < 2.0 || snappedOverlayFrame.size.height < 2.0) {
-        snappedOverlayFrame = targetFrame;
+        // 退化情形：回到视频层自身矩形（1:1 物理像素吸附）
+        CGRect rawRectInRoot = [ownerLayer convertRect:targetFrame toLayer:rootLayer];
+        pxX = round(rawRectInRoot.origin.x * scale);
+        pxY = round(rawRectInRoot.origin.y * scale);
+        pxW = MAX(2.0, round(rawRectInRoot.size.width * scale));
+        pxH = MAX(2.0, round(rawRectInRoot.size.height * scale));
+        snappedRootRect = CGRectMake(pxX / scale, pxY / scale, pxW / scale, pxH / scale);
+        snappedOverlayFrame = [rootLayer convertRect:snappedRootRect toLayer:ownerLayer];
+        if (CGRectIsNull(snappedOverlayFrame) || CGRectIsInfinite(snappedOverlayFrame) ||
+            snappedOverlayFrame.size.width < 2.0 || snappedOverlayFrame.size.height < 2.0) {
+            snappedOverlayFrame = targetFrame;
+        }
     }
 
     CGSize targetDrawableSize = CGSizeMake(pxW, pxH);
@@ -855,12 +868,9 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
     cache.rectInWindow = rectInWin;
     cache.targetDrawableSize = targetDrawableSize;
     cache.rectPx = CGRectMake(pxX, pxY, pxW, pxH);
-    // 视频视口矩形（屏幕物理像素坐标）：整屏 drawable 时用它告诉 SDK 内容该画在哪
-    CGRect videoRootRect = [ownerLayer convertRect:targetFrame toLayer:rootLayer];
-    cache.viewRectPx = CGRectMake(round(videoRootRect.origin.x * scale),
-                                 round(videoRootRect.origin.y * scale),
-                                 MAX(2.0, round(videoRootRect.size.width * scale)),
-                                 MAX(2.0, round(videoRootRect.size.height * scale)));
+    // 视口矩形 = 整屏（与官方 V3DMTKView 传 self.bounds 一致）：内容黑边由 SDK 自己 letterbox，
+    // 这样 drawWidth 与 displaywidth 相同，光栅模板的相位、周期与物理子像素严格 1:1。
+    cache.viewRectPx = cache.rectPx;
     L3DRefreshCachedScreenOrientation();
     cache.isLandscape = L3DCurrentScreenIsLandscape(rootLayer.bounds.size.width, rootLayer.bounds.size.height);
 }
