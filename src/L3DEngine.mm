@@ -641,7 +641,7 @@ BOOL L3DCurrentScreenIsLandscape(CGFloat fallbackW, CGFloat fallbackH) {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     if (docs.length) [dirs addObject:[docs stringByAppendingPathComponent:@"Live3DConfig"]];
     for (NSString *dir in dirs) {
-        for (NSString *fn in @[@"showpara.json", @"para.json"]) {
+        for (NSString *fn in @[@"words.json", @"showpara.json", @"para.json"]) {
             if ([fm fileExistsAtPath:[dir stringByAppendingPathComponent:fn]]) return YES;
         }
     }
@@ -653,21 +653,32 @@ BOOL L3DCurrentScreenIsLandscape(CGFloat fallbackW, CGFloat fallbackH) {
     return NO;
 }
 
+// S3dapi 的校准文件结构随版本变化，这里递归查找 UUID 字段，避免绑死在某个层级
+static NSString *L3DFindUUIDInJSONObject(id obj) {
+    if ([obj isKindOfClass:[NSDictionary class]]) {
+        NSString *direct = ((NSDictionary *)obj)[@"UUID"];
+        if ([direct isKindOfClass:[NSString class]] && direct.length > 6) return direct;
+        for (id v in [(NSDictionary *)obj allValues]) {
+            NSString *found = L3DFindUUIDInJSONObject(v);
+            if (found) return found;
+        }
+    } else if ([obj isKindOfClass:[NSArray class]]) {
+        for (id v in (NSArray *)obj) {
+            NSString *found = L3DFindUUIDInJSONObject(v);
+            if (found) return found;
+        }
+    }
+    return nil;
+}
+
 - (nullable NSString *)readUUIDFromLocalConfig {
-    for (NSString *fn in @[@"showpara.json", @"para.json"]) {
+    for (NSString *fn in @[@"words.json", @"showpara.json", @"para.json"]) {
         NSString *p = [L3DGetSharedConfigDir() stringByAppendingPathComponent:fn];
         NSData *d = [NSData dataWithContentsOfFile:p];
         if (!d) continue;
-        NSDictionary *json = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
-        if ([json isKindOfClass:[NSDictionary class]]) {
-            NSDictionary *data = json[@"Data"];
-            if ([data isKindOfClass:[NSDictionary class]]) {
-                NSString *uuid = data[@"UUID"];
-                if ([uuid isKindOfClass:[NSString class]] && uuid.length > 6) {
-                    return uuid;
-                }
-            }
-        }
+        id json = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+        NSString *uuid = L3DFindUUIDInJSONObject(json);
+        if (uuid.length) return uuid;
     }
     return nil;
 }
