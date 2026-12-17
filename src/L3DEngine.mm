@@ -1,5 +1,4 @@
 ﻿#import "L3DEngine.h"
-#import "L3DOfficialParams.h"
 #import "L3DDepthEngine.h"
 #import "L3DFloatingUI.h"
 #import "L3DMetalHook.h"
@@ -1975,7 +1974,7 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
         [[rootDir stringByAppendingPathComponent:@".."] stringByAppendingPathComponent:@"showpara.json"],
         [[resDir stringByAppendingPathComponent:@"TDBundle.bundle"] stringByAppendingPathComponent:@"showpara.json"],
         [[resDir stringByAppendingPathComponent:@"S3dapi.framework"] stringByAppendingPathComponent:@"showpara.json"],
-        [L3DGetSharedConfigDir() stringByAppendingPathComponent:@"showpara.json.bundled"],
+        [L3DGetSharedConfigDir() stringByAppendingPathComponent:@"showpara.import.json"],
     ];
     NSData *data = nil;
     for (NSString *p in candidates) {
@@ -1991,9 +1990,11 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
         }
     }
     if (!data) {
-        // 兜底：官方参数直接内嵌在 dylib 里，不依赖任何外部文件
-        data = [kL3DOfficialShowparaJSON dataUsingEncoding:NSUTF8StringEncoding];
-        L3DDiagLog(@"restoreBundledCalibration 未找到外部文件，改用内嵌官方参数 (%lu bytes)", (unsigned long)data.length);
+        // 校准参数与“机型 + 这张膜”绑定，绝不能内嵌到通用 dylib 里当成默认值。
+        // 这里只接受使用者自己放入本机的文件；找不到就明确失败并打印搜过的目录。
+        L3DDiagLog(@"restoreBundledCalibration 未找到可导入的 showpara.json，resDir=%@ rootDir=%@",
+                   resDir, rootDir);
+        return NO;
     }
     if (data.length < 32) {
         L3DDiagLog(@"restoreBundledCalibration: 参数数据无效");

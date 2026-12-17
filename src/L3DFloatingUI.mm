@@ -590,7 +590,7 @@
     restoreRow.axis = UILayoutConstraintAxisHorizontal;
     restoreRow.spacing = 6;
     restoreRow.distribution = UIStackViewDistributionFillEqually;
-    [restoreRow addArrangedSubview:[self makePillButton:@"恢复包内校准" color:[UIColor systemGreenColor] tag:0 action:@selector(onRestoreBundledCalib)]];
+    [restoreRow addArrangedSubview:[self makePillButton:@"导入校准文件" color:[UIColor systemGreenColor] tag:0 action:@selector(onRestoreBundledCalib)]];
     [s4 addArrangedSubview:restoreRow];
 
     UIStackView *ioRow = [[UIStackView alloc] init];
@@ -789,10 +789,11 @@
 - (void)onRestoreBundledCalib {
     BOOL ok = [[L3DEngine shared] restoreBundledCalibration];
     if (ok) {
-        [self showAlert:@"已恢复官方校准参数"
-                message:@"已用内嵌的官方参数（RoundW 373 / LcdCot 0.2838）覆盖 showpara.json，原文件备份为 showpara.prev.json，并重建了 3D 引擎。请重新开关一次 3D 后对比亮度。"];
+        [self showAlert:@"已导入校准参数"
+                message:@"已用你提供的 showpara.json 覆盖当前参数（原文件备份为 showpara.prev.json），并重建了 3D 引擎。请重新开关一次 3D 后对比效果。"];
     } else {
-        [self showAlert:@"恢复失败" message:@"写入 showpara.json 失败（配置目录不可写）。"];
+        [self showAlert:@"未找到校准文件"
+                message:@"校准参数与机型、贴膜一一对应，所以不内置任何默认值。请把你自己设备的 showpara.json 命名为 showpara.import.json 放进 Documents/Live3DConfig/，或直接用「粘贴参数」。"];
     }
 }
 
