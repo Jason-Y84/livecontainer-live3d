@@ -813,21 +813,30 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
     // PenTile OLED 光栅要求 1:1 像素对齐：把叠加层原点与尺寸吸附到整数物理像素，
     // 任何 0.5px 偏移或 1px 拉伸都会让 CoreAnimation 在 R/G/B 子像素列上做双线性重采样，
     // 表现正是“显示发绿、无 3D 效果”。
+    // 视频视口矩形（屏幕物理像素坐标）：仅用于告诉 SDK 内容该画在哪（viewRectPx）
     CGRect rawRectInRoot = [ownerLayer convertRect:targetFrame toLayer:rootLayer];
     CGFloat pxX = round(rawRectInRoot.origin.x * scale);
     CGFloat pxY = round(rawRectInRoot.origin.y * scale);
     CGFloat pxW = MAX(2.0, round(rawRectInRoot.size.width * scale));
     CGFloat pxH = MAX(2.0, round(rawRectInRoot.size.height * scale));
-    CGRect snappedRootRect = CGRectMake(pxX / scale, pxY / scale, pxW / scale, pxH / scale);
+
+    // 光栅画布必须覆盖整屏（与官方 App 一致）：S3dapi 按物理屏幕像素生成交织图案，
+    // 若 drawable 只有视频区域那么大、且起点不在 0，图案相位会整体偏移，
+    // 表现为约 1/3 子像素位置取不到内容（纯黑）→ 透过膜看就是一层绿纱。
+    CGFloat rootWpx = MAX(2.0, round(rootLayer.bounds.size.width * scale));
+    CGFloat rootHpx = MAX(2.0, round(rootLayer.bounds.size.height * scale));
+    CGRect snappedRootRect = CGRectMake(0, 0, rootWpx / scale, rootHpx / scale);
     CGRect snappedOverlayFrame = [rootLayer convertRect:snappedRootRect toLayer:ownerLayer];
     if (CGRectIsNull(snappedOverlayFrame) || CGRectIsInfinite(snappedOverlayFrame) ||
         !isfinite(snappedOverlayFrame.origin.x) || !isfinite(snappedOverlayFrame.origin.y) ||
         !isfinite(snappedOverlayFrame.size.width) || !isfinite(snappedOverlayFrame.size.height) ||
         snappedOverlayFrame.size.width < 2.0 || snappedOverlayFrame.size.height < 2.0) {
         snappedOverlayFrame = targetFrame;
+        rootWpx = pxW;
+        rootHpx = pxH;
     }
 
-    CGSize targetDrawableSize = CGSizeMake(pxW, pxH);
+    CGSize targetDrawableSize = CGSizeMake(rootWpx, rootHpx);
 
     // Only update CoreAnimation frame/hidden on main thread; serialize drawableSize updates
     // on renderQueue right before nextDrawable so resize/rotation NEVER races with Metal!
@@ -904,7 +913,9 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
     @autoreleasepool {
         // Serialize drawableSize updates strictly on renderQueue right before nextDrawable!
         // Exact 0.5px tolerance ensures 1:1 physical pixel mapping (never stretches lenticular mask!)
-        CGSize targetSz = CGSizeMake(MAX(2.0, round(rectPx.size.width)), MAX(2.0, round(rectPx.size.height)));
+        // 画布尺寸取叠加层自身（现在是整屏），视口矩形仍由 rectPx 告知 SDK
+        CGSize targetSz = CGSizeMake(MAX(2.0, round(overlay.bounds.size.width * overlay.contentsScale)),
+                                     MAX(2.0, round(overlay.bounds.size.height * overlay.contentsScale)));
         if (targetSz.width >= 2.0 && targetSz.height >= 2.0 &&
             (fabs(overlay.drawableSize.width - targetSz.width) >= 0.5 ||
              fabs(overlay.drawableSize.height - targetSz.height) >= 0.5)) {
