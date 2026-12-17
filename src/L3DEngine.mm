@@ -751,6 +751,52 @@ static NSString *L3DFindUUIDInJSONObject(id obj) {
     return nil;
 }
 
+// 通过 SDK 自带的 KeyChainTool 把激活 UUID 写入 Keychain（checkADJustData 依赖它）
+// 运行时枚举方法，仅在名字同时包含 set 与 uuid 且入参为对象时调用，避免误调其他 setter
+static void L3DPersistKeychainUUID(NSString *uuid) {
+    if (!uuid.length) return;
+    Class kc = NSClassFromString(@"KeyChainTool");
+    if (!kc) {
+        L3DDiagLog(@"KeyChainTool not found");
+        return;
+    }
+    NSMutableArray<NSString *> *classSels = [NSMutableArray array];
+    NSMutableArray<NSString *> *instSels = [NSMutableArray array];
+    BOOL wrote = NO;
+    for (int pass = 0; pass < 2; pass++) {
+        Class target = (pass == 0) ? object_getClass(kc) : kc;
+        unsigned int count = 0;
+        Method *methods = class_copyMethodList(target, &count);
+        for (unsigned int i = 0; i < count; i++) {
+            NSString *selName = NSStringFromSelector(method_getName(methods[i]));
+            NSMutableArray *bucket = (pass == 0) ? classSels : instSels;
+            [bucket addObject:selName];
+            if (wrote) continue;
+            NSString *lower = selName.lowercaseString;
+            if (![lower containsString:@"set"] || ![lower containsString:@"uuid"]) continue;
+            if (method_getNumberOfArguments(methods[i]) != 3) continue;
+            char *argType = method_copyArgumentType(methods[i], 2);
+            BOOL isObject = (argType && argType[0] == '@');
+            if (argType) free(argType);
+            if (!isObject) continue;
+            IMP imp = method_getImplementation(methods[i]);
+            if (pass == 0) {
+                ((void (*)(id, SEL, id))imp)((id)kc, method_getName(methods[i]), uuid);
+            } else {
+                id inst = [[kc alloc] init];
+                if (inst) ((void (*)(id, SEL, id))imp)(inst, method_getName(methods[i]), uuid);
+            }
+            wrote = YES;
+            L3DDiagLog(@"KeychainUUID write via %@[KeyChainTool %@]", (pass == 0) ? @"+" : @"-", selName);
+        }
+        free(methods);
+    }
+    L3DDiagLog(@"KeyChainTool methods +[%@] -[%@]",
+               [classSels componentsJoinedByString:@","],
+               [instSels componentsJoinedByString:@","]);
+    if (!wrote) L3DDiagLog(@"KeychainUUID write: no matching setter");
+}
+
 - (nullable NSString *)readUUIDFromLocalConfig {
     for (NSString *fn in @[@"words.json", @"showpara.json", @"para.json"]) {
         NSString *p = [L3DGetSharedConfigDir() stringByAppendingPathComponent:fn];
@@ -838,6 +884,7 @@ static NSString *L3DFindUUIDInJSONObject(id obj) {
     }
 
     NSString *savedUUID = [self readUUIDFromLocalConfig];
+    L3DPersistKeychainUUID(savedUUID);
     L3DSetSpoofBundleIDOnCurrentThread(YES);
     int ret = -1;
     if (savedUUID.length && [api respondsToSelector:@selector(InitMetalWithUUID:uuid:)]) {
@@ -859,6 +906,12 @@ static NSString *L3DFindUUIDInJSONObject(id obj) {
     double loadedCot  = [api respondsToSelector:@selector(getLcdCotB)] ? [api getLcdCotB] : 0.0;
     L3DDiagLog(@"MS3DApi init ret=%d device=%@ uuid=%@ calibrated=%d move=%.6f cot=%.6f",
                ret, device.name, savedUUID ?: @"(none)", (int)self.isCalibrated, loadedMove, loadedCot);
+    double loadedCotA = [api respondsToSelector:@selector(getLcdCotA)] ? [api getLcdCotA] : 0.0;
+    double loadedWP   = [api respondsToSelector:@selector(getLcdWp)] ? [api getLcdWp] : 0.0;
+    double loadedD    = [api respondsToSelector:@selector(getLcdD)] ? [api getLcdD] : 0.0;
+    double loadedSaveMove = [api respondsToSelector:@selector(GetSaveUserMove)] ? [api GetSaveUserMove] : 0.0;
+    L3DDiagLog(@"S3DParam cotA=%.6f cotB=%.6f wp=%.6f d=%.6f userMove=%.6f saveMove=%.6f",
+               loadedCotA, loadedCot, loadedWP, loadedD, loadedMove, loadedSaveMove);
 
     // ADJust（光学屏/贴膜参数）是否可用，决定 S3dapi 走校准还是未校准分支
     if (apiCls) {
