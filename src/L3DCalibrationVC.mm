@@ -516,8 +516,14 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
         dispatch_async(dispatch_get_main_queue(), ^{
             self.guideOverlay.hidden = NO;
             self.titleLabel.text = @"自动校准成功";
-            self.statusLabel.text = @"校准参数已写入 LiveContainer 全局共享配置，容器内所有应用通用。";
+            self.statusLabel.text = L3DIsRunningInLiveContainer()
+                ? @"校准参数已写入 LiveContainer 全局共享配置，容器内所有应用通用。"
+                : [NSString stringWithFormat:@"校准参数已保存到本应用配置目录：\n%@", L3DGetSharedConfigDir()];
             [self.startButton setTitle:@"重新校准" forState:UIControlStateNormal];
+        });
+        // 让新参数立即生效：重建 MS3DApi 并刷新面板状态
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [[L3DEngine shared] reloadAfterCalibrationSync];
         });
     } else if (status < 0) {
         self.isFinished = YES;
@@ -1294,6 +1300,10 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     L3DDiagLog(@"ManualCalib onSave triggered setSave (rot=%.6f mov=%.6f eye=%dmm)",
                savedRot, savedMov, self.calibEyeStatus);
     [[L3DEngine shared] saveSharedPreferences];
+    // 保存后重建 MS3DApi，确保新光栅参数立即生效（独立注入与 LiveContainer 均适用）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [[L3DEngine shared] reloadAfterCalibrationSync];
+    });
 
     __weak L3DManualCalibVC *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{

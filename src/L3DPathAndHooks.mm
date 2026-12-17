@@ -14,6 +14,21 @@ static __thread BOOL tlsSpoofBundleID = NO;
 
 static void L3DAnchorSymbol(void) {}
 
+// 目录存在不代表可写：App 包内目录在 iOS 上通常是只读的，必须实际写一次探针
+static BOOL L3DEnsureWritableDirectory(NSString *dir) {
+    if (!dir.length) return NO;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSError *err = nil;
+    if (![fm fileExistsAtPath:dir]) {
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:&err];
+        if (err) return NO;
+    }
+    NSString *probe = [dir stringByAppendingPathComponent:@".l3d_write_probe"];
+    BOOL ok = [@"ok" writeToFile:probe atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    if (ok) [fm removeItemAtPath:probe error:nil];
+    return ok;
+}
+
 void L3DSetSpoofBundleIDOnCurrentThread(BOOL spoof) {
     tlsSpoofBundleID = spoof;
 }
@@ -42,20 +57,20 @@ static void L3DInitDirectoriesIfNeeded(void) {
         }
 
         gSharedConfigDir = [gTweakRootDir stringByAppendingPathComponent:@"Live3DConfig"];
-        NSError *err = nil;
-        if (![fm fileExistsAtPath:gSharedConfigDir]) {
-            [fm createDirectoryAtPath:gSharedConfigDir withIntermediateDirectories:YES attributes:nil error:&err];
-            if (err) {
-                NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-                gSharedConfigDir = [docs stringByAppendingPathComponent:@"Live3DConfig"];
-                [fm createDirectoryAtPath:gSharedConfigDir withIntermediateDirectories:YES attributes:nil error:nil];
-            }
+        // dylib 直接被注入时，配置目录在 App 包内（只读），必须回落到沙盒 Documents
+        if (!L3DEnsureWritableDirectory(gSharedConfigDir)) {
+            NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+            gSharedConfigDir = [docs stringByAppendingPathComponent:@"Live3DConfig"];
+            L3DEnsureWritableDirectory(gSharedConfigDir);
         }
-        NSString *bootInfo = [NSString stringWithFormat:@"Loaded in %@ at %@\nRoot=%@\nRes=%@\n",
+        NSString *bootInfo = [NSString stringWithFormat:@"Loaded in %@ at %@\nRoot=%@\nRes=%@\nConfig=%@\nLiveContainer=%@\n",
                               [NSBundle mainBundle].bundleIdentifier ?: @"unknown",
                               [NSDate date],
                               gTweakRootDir,
-                              gResourceDir];
+                              gResourceDir,
+                              gSharedConfigDir,
+                              (NSClassFromString(@"LCSharedUtils") != nil ||
+                               [gTweakRootDir.lowercaseString containsString:@"livecontainer"]) ? @"YES" : @"NO"];
         [bootInfo writeToFile:[gSharedConfigDir stringByAppendingPathComponent:@"live3d_boot.log"]
                    atomically:YES
                      encoding:NSUTF8StringEncoding
@@ -77,6 +92,11 @@ NSString *L3DGetResourceDir(void) {
 NSString *L3DGetSharedConfigDir(void) {
     L3DInitDirectoriesIfNeeded();
     return gSharedConfigDir;
+}
+
+BOOL L3DIsRunningInLiveContainer(void) {
+    if (NSClassFromString(@"LCSharedUtils") != nil) return YES;
+    return [L3DGetTweakRootDir().lowercaseString containsString:@"livecontainer"];
 }
 
 void L3DDiagLog(NSString *fmt, ...) {

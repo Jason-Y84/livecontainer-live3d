@@ -634,9 +634,16 @@ BOOL L3DCurrentScreenIsLandscape(CGFloat fallbackW, CGFloat fallbackH) {
 }
 
 - (BOOL)isCalibrated {
-    NSString *showPath = [L3DGetSharedConfigDir() stringByAppendingPathComponent:@"showpara.json"];
-    if ([[NSFileManager defaultManager] fileExistsAtPath:showPath]) {
-        return YES;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray<NSString *> *dirs = [NSMutableArray array];
+    if (L3DGetSharedConfigDir().length) [dirs addObject:L3DGetSharedConfigDir()];
+    // 独立注入时配置可能落在沙盒 Documents/Live3DConfig，一并识别
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    if (docs.length) [dirs addObject:[docs stringByAppendingPathComponent:@"Live3DConfig"]];
+    for (NSString *dir in dirs) {
+        for (NSString *fn in @[@"showpara.json", @"para.json"]) {
+            if ([fm fileExistsAtPath:[dir stringByAppendingPathComponent:fn]]) return YES;
+        }
     }
     if (!L3DLoadS3DApiAndInstallResourceHooks()) return NO;
     Class apiCls = L3DGetMS3DApiClass();

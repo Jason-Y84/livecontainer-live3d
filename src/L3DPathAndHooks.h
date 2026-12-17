@@ -10,8 +10,11 @@ NSString *L3DGetTweakRootDir(void);
 // Returns the directory containing Live3DResources (S3dapi.framework, v3dstar.metallib, models, adjust images)
 NSString *L3DGetResourceDir(void);
 
-// Returns the shared config directory across all LiveContainer guest apps
+// Returns the config directory (LiveContainer 全局共享 / 独立注入时为 App 沙盒 Documents/Live3DConfig)
 NSString *L3DGetSharedConfigDir(void);
+
+// YES 表示运行在 LiveContainer 容器内，NO 表示 dylib 被直接注入到宿主 App
+BOOL L3DIsRunningInLiveContainer(void);
 
 // Dynamically loads S3dapi.framework/S3dapi with RTLD_LAZY | RTLD_LOCAL and installs
 // NSBundle + S3DUtil + BundleID spoof hooks. Returns YES if S3dapi is ready.

@@ -279,6 +279,19 @@
                                                        repeats:YES];
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    // 从校准等全屏页面返回时 viewWillDisappear 已停掉定时器，这里恢复，否则「校准」状态会一直停在旧值
+    [self refreshStatus];
+    if (!self.statusTimer) {
+        self.statusTimer = [NSTimer scheduledTimerWithTimeInterval:0.6
+                                                            target:self
+                                                          selector:@selector(refreshStatus)
+                                                          userInfo:nil
+                                                           repeats:YES];
+    }
+}
+
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     [self.statusTimer invalidate];
