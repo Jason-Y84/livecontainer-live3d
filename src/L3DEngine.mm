@@ -418,9 +418,10 @@ BOOL L3DCurrentScreenIsLandscape(CGFloat fallbackW, CGFloat fallbackH) {
 }
 
 // ============================================================================
-// 中性亮度补偿着色器：在送入 S3dapi 之前把 RGB 三通道乘同一倍率。
-// 三个通道同倍率 => 绝不可能产生色偏；黑矩阵列仍是 0（本就该黑）。
-// 这是“暗”的唯一正确修法，不能靠改叠加层色彩空间（会二次 gamma -> 绿色纱）。
+// 亮度补偿着色器（伽马提亮，不是线性乘法！）
+// 交织后每个子像素只承载一只眼的图像，被判黑的子像素(光栅黑矩阵)让整屏发光量偏低。
+// 线性乘法 rgb*gain 会把高光推过 1.0 => 高光死白（泛白），这是错误做法。
+// 改用 y = x^(1/g)：中间调抬起来，x=1 仍严格等于 1，白点不变 => 不会泛白。
 // ============================================================================
 static NSString *const kL3DBoostMSL =
     @"#include <metal_stdlib>\n"
@@ -434,7 +435,8 @@ static NSString *const kL3DBoostMSL =
      "    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::nearest);\n"
      "    float2 uv = (float2(gid) + 0.5f) / float2(w, h);\n"
      "    half4 c = inTex.sample(s, uv);\n"
-     "    outTex.write(half4(clamp(c.rgb * half(gain), 0.0h, 1.0h), 1.0h), gid);\n"
+     "    half3 lifted = powr(max(c.rgb, half3(0.0h)), half3(half(1.0f / gain)));\n"
+     "    outTex.write(half4(clamp(lifted, 0.0h, 1.0h), 1.0h), gid);\n"
      "}\n";
 
 @interface L3DEngine ()
@@ -534,8 +536,8 @@ static NSString *const kL3DBoostMSL =
         _plusModeEnabled = NO;
         _aiDepthStrength = 2.0f;              // Depth Anything V2 立体深度强度 (0.5 ~ 5.0)
         _atomicAiDepthStrength.store(2.0f, std::memory_order_relaxed);
-        _brightnessGain = 1.0f;               // 像素增益默认关闭（过高会泛白），亮度靠屏幕亮度补偿
-        _atomicBrightnessGain.store(1.0f, std::memory_order_relaxed);
+        _brightnessGain = 1.25f;              // 伽马提亮倍率（1.0=关闭）；白点保持不变，不会泛白
+        _atomicBrightnessGain.store(1.25f, std::memory_order_relaxed);
         _screenBrightnessBoost = YES;         // 3D 合成时抬屏幕亮度（实测最有效、无色偏）
         _screenBrightnessTarget = 1.0f;
         gScreenBrightnessBoostOn.store(true, std::memory_order_release);
@@ -901,7 +903,7 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
         _atomicAiDepthStrength.store(s, std::memory_order_relaxed);
     }
     if (dict[@"brightnessGain"]) {
-        float g = MAX(0.8f, MIN(1.8f, [dict[@"brightnessGain"] floatValue]));
+        float g = MAX(1.0f, MIN(2.0f, [dict[@"brightnessGain"] floatValue]));
         _brightnessGain = g;
         _atomicBrightnessGain.store(g, std::memory_order_relaxed);
     }
@@ -1537,7 +1539,7 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
 }
 
 - (void)setBrightnessGain:(float)brightnessGain persist:(BOOL)persist {
-    float clamped = MAX(0.8f, MIN(1.8f, brightnessGain));
+    float clamped = MAX(1.0f, MIN(2.0f, brightnessGain));
     _brightnessGain = clamped;
     _atomicBrightnessGain.store(clamped, std::memory_order_relaxed);
     if (persist) {

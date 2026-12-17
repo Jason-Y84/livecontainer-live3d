@@ -509,12 +509,12 @@
     [self.depthStrengthSlider addTarget:self action:@selector(onDepthStrengthCommit:) forControlEvents:(UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
     [s1 addArrangedSubview:self.depthStrengthSlider];
 
-    // 输出亮度补偿 (0.80 .. 1.80)：中性增益，三通道同倍率，绝不改色彩空间
+    // 输出亮度补偿：伽马提亮 (1.00 .. 2.00)，白点不变 => 不会泛白
     UIStackView *bgHeader = [[UIStackView alloc] init];
     bgHeader.axis = UILayoutConstraintAxisHorizontal;
     bgHeader.alignment = UIStackViewAlignmentCenter;
     UILabel *bgTitle = [[UILabel alloc] init];
-    bgTitle.text = @"亮度补偿（像素增益）";
+    bgTitle.text = @"亮度补偿（伽马提亮）";
     bgTitle.textColor = [UIColor whiteColor];
     bgTitle.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
     self.brightnessLabel = [[UILabel alloc] init];
@@ -526,8 +526,8 @@
     [s1 addArrangedSubview:bgHeader];
 
     self.brightnessSlider = [[UISlider alloc] init];
-    self.brightnessSlider.minimumValue = 0.8f;
-    self.brightnessSlider.maximumValue = 1.8f;
+    self.brightnessSlider.minimumValue = 1.0f;
+    self.brightnessSlider.maximumValue = 2.0f;
     self.brightnessSlider.minimumTrackTintColor = [UIColor colorWithRed:0.14 green:0.72 blue:0.86 alpha:1.0];
     [self.brightnessSlider addTarget:self action:@selector(onBrightnessChanged:) forControlEvents:UIControlEventValueChanged];
     [self.brightnessSlider addTarget:self action:@selector(onBrightnessCommit:) forControlEvents:(UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
@@ -617,7 +617,7 @@
     self.autoStopSwitch.on = e.autoStopWhenNoSurface;
     self.depthStrengthSlider.value = MAX(0.5f, MIN(5.0f, e.aiDepthStrength));
     self.depthStrengthLabel.text = [NSString stringWithFormat:@"%.1fx / 5.0", self.depthStrengthSlider.value];
-    self.brightnessSlider.value = MAX(0.8f, MIN(1.8f, e.brightnessGain));
+    self.brightnessSlider.value = MAX(1.0f, MIN(2.0f, e.brightnessGain));
     self.brightnessLabel.text = [NSString stringWithFormat:@"%.2fx", self.brightnessSlider.value];
     self.screenBrightSwitch.on = e.screenBrightnessBoost;
     self.screenBrightSlider.value = MAX(0.5f, MIN(1.0f, e.screenBrightnessTarget));

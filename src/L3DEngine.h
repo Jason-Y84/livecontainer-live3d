@@ -55,9 +55,9 @@ void L3DRefreshCachedScreenOrientation(void);
 @property (nonatomic, assign) BOOL showEyeDistanceAlert;
 @property (nonatomic, assign) BOOL plusModeEnabled;    // 官方3D效果增强（子像素交织）；参数缺失时会偏绿，可关闭
 @property (nonatomic, assign) float aiDepthStrength;     // AI 2D->3D 深度强度调节 (0.5 ~ 5.0)
-// 输出亮度补偿 (0.8 ~ 1.8, 1.0 = 关闭)：S3dapi 交织图案只点亮约 72% 子像素，整屏会偏暗。
-// 这里在送入 S3dapi 之前对 RGB 三通道做同倍率中性增益，绝不改动色彩空间，
-// 所以不可能产生色偏（历史上把叠加层改成 sRGB 会二次 gamma -> 绿色纱）。
+// 亮度补偿（伽马提亮，1.0 ~ 2.0，1.0 = 关闭，默认 1.25）：
+// 交织后部分子像素被判黑，整屏发光量低于 2D。这里用 y = x^(1/gain) 抬中间调，
+// 白点严格保持 1.0，所以不会像线性乘法那样把高光推爆（泛白）。
 @property (nonatomic, assign) float brightnessGain;
 // 3D 合成时把 iPhone 屏幕亮度抬到 screenBrightnessTarget（退出 3D / 退到后台自动恢复宿主亮度）。
 // 这才是“暗”的正确补偿：光栅只点亮部分子像素，暗屏下环境反射盖过画面 -> 发灰偏色。
