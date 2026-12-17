@@ -641,7 +641,7 @@ BOOL L3DCurrentScreenIsLandscape(CGFloat fallbackW, CGFloat fallbackH) {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     if (docs.length) [dirs addObject:[docs stringByAppendingPathComponent:@"Live3DConfig"]];
     for (NSString *dir in dirs) {
-        for (NSString *fn in @[@"words.json", @"showpara.json", @"para.json"]) {
+        for (NSString *fn in @[@"showpara.json", @"para.json"]) {
             if ([fm fileExistsAtPath:[dir stringByAppendingPathComponent:fn]]) return YES;
         }
     }
@@ -779,6 +779,18 @@ static NSString *L3DFindUUIDInJSONObject(id obj) {
     double loadedCot  = [api respondsToSelector:@selector(getLcdCotB)] ? [api getLcdCotB] : 0.0;
     L3DDiagLog(@"MS3DApi init ret=%d device=%@ uuid=%@ calibrated=%d move=%.6f cot=%.6f",
                ret, device.name, savedUUID ?: @"(none)", (int)self.isCalibrated, loadedMove, loadedCot);
+
+    // ADJust（光学屏/贴膜参数）是否可用，决定 S3dapi 走校准还是未校准分支
+    if (apiCls) {
+        BOOL hasADJust = [apiCls respondsToSelector:@selector(checkADJustData)] ? [(id)apiCls checkADJustData] : NO;
+        NSString *adParams = [apiCls respondsToSelector:@selector(getParams)] ? [(id)apiCls getParams] : nil;
+        NSString *kcUUID = [apiCls respondsToSelector:@selector(getKeyChainUUID)] ? [(id)apiCls getKeyChainUUID] : nil;
+        L3DDiagLog(@"ADJust check=%d paramsLen=%lu keychainUUID=%@ paramsHead=%@",
+                   (int)hasADJust,
+                   (unsigned long)adParams.length,
+                   kcUUID.length ? kcUUID : @"(none)",
+                   adParams.length > 120 ? [adParams substringToIndex:120] : (adParams ?: @"(none)"));
+    }
 
     if (ret <= 0) {
         self.lastErrorMessage = [NSString stringWithFormat:@"MS3DApi 初始化失败 (码 %d)", ret];
