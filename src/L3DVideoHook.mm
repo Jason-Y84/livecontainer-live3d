@@ -177,6 +177,7 @@ static BOOL L3DComputeLayerOnScreenInfo(CALayer *lay,
 @property (nonatomic, assign) CGRect ownerBounds;
 @property (nonatomic, assign) CGRect rectInWindow;
 @property (nonatomic, assign) CGRect rectPx;
+@property (nonatomic, assign) CGRect viewRectPx;
 @property (nonatomic, assign) CGSize targetDrawableSize;
 @property (nonatomic, assign) CGFloat onScreenArea;
 @property (nonatomic, assign) BOOL isLandscape;
@@ -809,11 +810,17 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
         while (rootLayer.superlayer) rootLayer = rootLayer.superlayer;
     }
 
-    // CRITICAL PENTILE OLED LENTICULAR 1:1 PIXEL ALIGNMENT:
-    // Snap overlay origin & size to EXACT integer physical screen pixels in UIWindow coordinates!
-    // Even a 0.5px subpixel offset or 1px stretch causes CoreAnimation bilinear resampling across
-    // PenTile R/G/B lenticular columns -> instant loss of 3D + green color cast ("显示发绿，无3D效果")!
-    CGRect rawRectInRoot = [ownerLayer convertRect:targetFrame toLayer:rootLayer];
+    // 视频层走“整屏 drawable”：S3dapi 的光栅图案按物理屏幕像素生成，
+    // 若 drawable 只覆盖视频子区域（起点 x≠0），图案相位会整体错开，产生绿色偏色。
+    BOOL fullScreenHost = ([ownerLayer isKindOfClass:[AVPlayerLayer class]] ||
+                           [ownerLayer isKindOfClass:[AVSampleBufferDisplayLayer class]]);
+    CGRect rawRectInRoot = fullScreenHost
+        ? rootLayer.bounds
+        : [ownerLayer convertRect:targetFrame toLayer:rootLayer];
+
+    // PenTile OLED 光栅要求 1:1 像素对齐：把叠加层原点与尺寸吸附到整数物理像素，
+    // 任何 0.5px 偏移或 1px 拉伸都会让 CoreAnimation 在 R/G/B 子像素列上做双线性重采样，
+    // 表现正是“显示发绿、无 3D 效果”。
     CGFloat pxX = round(rawRectInRoot.origin.x * scale);
     CGFloat pxY = round(rawRectInRoot.origin.y * scale);
     CGFloat pxW = MAX(2.0, round(rawRectInRoot.size.width * scale));
@@ -842,6 +849,10 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
         overlay.hidden = NO;
         overlay.frame = snappedOverlayFrame;
         overlay.contentsScale = scale;
+        if (fabs(overlay.drawableSize.width - targetDrawableSize.width) >= 0.5 ||
+            fabs(overlay.drawableSize.height - targetDrawableSize.height) >= 0.5) {
+            overlay.drawableSize = targetDrawableSize;
+        }
         [CATransaction commit];
     }
 
@@ -849,6 +860,12 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
     cache.rectInWindow = rectInWin;
     cache.targetDrawableSize = targetDrawableSize;
     cache.rectPx = CGRectMake(pxX, pxY, pxW, pxH);
+    // 视频视口矩形（屏幕物理像素坐标）：整屏 drawable 时用它告诉 SDK 内容该画在哪
+    CGRect videoRootRect = [ownerLayer convertRect:targetFrame toLayer:rootLayer];
+    cache.viewRectPx = CGRectMake(round(videoRootRect.origin.x * scale),
+                                 round(videoRootRect.origin.y * scale),
+                                 MAX(2.0, round(videoRootRect.size.width * scale)),
+                                 MAX(2.0, round(videoRootRect.size.height * scale)));
     L3DRefreshCachedScreenOrientation();
     cache.isLandscape = L3DCurrentScreenIsLandscape(rootLayer.bounds.size.width, rootLayer.bounds.size.height);
 }
@@ -896,14 +913,7 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
     if (!inputTex || !overlay || overlay.hidden || !overlay.superlayer || ![L3DEngine shared].isActive) return;
 
     @autoreleasepool {
-        // Serialize drawableSize updates strictly on renderQueue right before nextDrawable!
-        // Exact 0.5px tolerance ensures 1:1 physical pixel mapping (never stretches lenticular mask!)
-        CGSize targetSz = CGSizeMake(MAX(2.0, round(rectPx.size.width)), MAX(2.0, round(rectPx.size.height)));
-        if (targetSz.width >= 2.0 && targetSz.height >= 2.0 &&
-            (fabs(overlay.drawableSize.width - targetSz.width) >= 0.5 ||
-             fabs(overlay.drawableSize.height - targetSz.height) >= 0.5)) {
-            overlay.drawableSize = targetSz;
-        }
+        // drawableSize 已在主线程按整屏物理像素设置，这里不再用视口尺寸覆盖，避免 1.22x 缩放破坏光栅相位
 
         id<CAMetalDrawable> drawable = [overlay nextDrawable];
         if (!drawable || !drawable.texture) return;
@@ -1062,7 +1072,7 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
     L3DOverlayGeometryCache *cache = [self geometryCacheForOwner:ownerLayer];
     if (!overlay || !cache.isVisible) return;
 
-    CGRect rectPx = cache.rectPx;
+    CGRect rectPx = cache.viewRectPx;
     BOOL isLandscape = cache.isLandscape;
 
     CVPixelBufferRetain(pixelBuffer);

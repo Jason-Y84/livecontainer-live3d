@@ -53,7 +53,7 @@ void L3DRefreshCachedScreenOrientation(void);
 @property (nonatomic, assign) BOOL eyeTrackingEnabled;
 @property (nonatomic, assign) BOOL showEyeDistance;
 @property (nonatomic, assign) BOOL showEyeDistanceAlert;
-@property (nonatomic, readonly) BOOL plusModeEnabled;    // 官方3D效果增强模式默认开启
+@property (nonatomic, assign) BOOL plusModeEnabled;    // 官方3D效果增强（子像素交织）；参数缺失时会偏绿，可关闭
 @property (nonatomic, assign) float aiDepthStrength;     // AI 2D->3D 深度强度调节 (0.5 ~ 5.0)
 
 // When YES, normal app video/game hooks pause S3dapi rendering so calibration has exclusive access
@@ -78,6 +78,7 @@ void L3DRefreshCachedScreenOrientation(void);
 
 - (BOOL)ensureInitializedWithDevice:(id<MTLDevice>)device;
 - (void)reloadAfterCalibrationSync;
+- (void)applyPlusModeSetting;
 // 校准完成后导出 SDK 参数并回灌，让 SDK 自己写出本地 showpara.json + Keychain UUID
 - (void)persistCalibrationToLocalFiles;
 // 把参数字符串按官方结构写成 showpara.json（SDK 自身写盘失效时的兜底）

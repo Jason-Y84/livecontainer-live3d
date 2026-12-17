@@ -951,9 +951,9 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
     self.lastErrorMessage = nil;
     _atomicMixDirty.store(true);
 
-    // Official 3D Plus Mode is always enabled by default
+    // Official 3D Plus Mode: 由开关控制，参数缺失时子像素交织会整体偏绿
     if ([api respondsToSelector:@selector(setPlusMode:)]) {
-        [api setPlusMode:YES];
+        [api setPlusMode:self.plusModeEnabled];
     }
     if ([api respondsToSelector:@selector(handAdjust:)]) {
         [api handAdjust:0];
@@ -1132,10 +1132,12 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
 
     int viewX = (int)floor(viewRectPx.origin.x + 0.5);
     int viewY = (int)floor(viewRectPx.origin.y + 0.5);
-    // Always render into the full drawable dimensions (drawW, drawH) so stale subrect sizes
-    // during window resize / rotation animations NEVER shrink or clip the output!
-    int viewW = drawW;
-    int viewH = drawH;
+    // 视口尺寸如实取自视频矩形：drawable 可能已扩展到整屏（官方几何），
+    // 此时若仍用 drawW/drawH 会把视频拉伸到全屏，并让光栅图案相位错位。
+    int viewW = (int)floor(viewRectPx.size.width + 0.5);
+    int viewH = (int)floor(viewRectPx.size.height + 0.5);
+    if (viewW <= 0 || viewW > drawW) viewW = drawW;
+    if (viewH <= 0 || viewH > drawH) viewH = drawH;
     if (viewX < 0) viewX = 0;
     if (viewY < 0) viewY = 0;
 
@@ -1221,9 +1223,9 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
                    mixRet, backendName, inW, inH, drawW, drawH, screenW, screenH,
                    viewX, viewY, viewW, viewH, (unsigned long)fmt, orientation, mixScaleType, inType, (int)self.swapEyes);
 
-        // SetTextureMixParam 可能重置内部增强状态，这里重新打开并回读，确认 Plus 模式真的生效
+        // SetTextureMixParam 可能重置内部增强状态，这里按开关重新设置并回读
         if ([self.api respondsToSelector:@selector(setPlusMode:)]) {
-            [self.api setPlusMode:YES];
+            [self.api setPlusMode:self.plusModeEnabled];
         }
         BOOL plusNow = [self.api respondsToSelector:@selector(getPlusMode)] ? [self.api getPlusMode] : NO;
         L3DDiagLog(@"PlusMode get=%d", (int)plusNow);
@@ -1393,6 +1395,15 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
 - (void)setAutoStopWhenNoSurface:(BOOL)autoStopWhenNoSurface {
     _autoStopWhenNoSurface = autoStopWhenNoSurface;
     [self saveSharedPreferences];
+}
+
+- (void)applyPlusModeSetting {
+    if ([self.api respondsToSelector:@selector(setPlusMode:)]) {
+        [self.api setPlusMode:self.plusModeEnabled];
+    }
+    BOOL plusNow = [self.api respondsToSelector:@selector(getPlusMode)] ? [self.api getPlusMode] : NO;
+    L3DDiagLog(@"PlusMode apply=%d get=%d", (int)self.plusModeEnabled, (int)plusNow);
+    _atomicMixDirty.store(true, std::memory_order_release);
 }
 
 - (void)setAiDepthStrength:(float)aiDepthStrength {

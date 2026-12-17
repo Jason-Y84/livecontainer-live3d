@@ -147,6 +147,7 @@
 @property (nonatomic, strong) UISwitch *eyeTrackSwitch;
 @property (nonatomic, strong) UISwitch *eyeDistSwitch;
 @property (nonatomic, strong) UISwitch *eyeAlertSwitch;
+@property (nonatomic, strong) UISwitch *plusSwitch;
 @property (nonatomic, strong, nullable) NSTimer *statusTimer;
 @property (nonatomic, assign) BOOL isLaunchingCalib;
 @property (nonatomic, copy, nullable) void (^onHidePillBlock)(void);
@@ -510,6 +511,7 @@
     self.eyeTrackSwitch = [self addSwitchTo:s2 title:@"人眼跟踪" subtitle:@"前置摄像头实时追踪双眼位置与距离" action:@selector(onEyeTrackChanged:)];
     self.eyeDistSwitch  = [self addSwitchTo:s2 title:@"显示人眼距离" subtitle:@"在屏幕右上角显示实时观看距离 (mm)" action:@selector(onEyeDistChanged:)];
     self.eyeAlertSwitch = [self addSwitchTo:s2 title:@"距离过近提醒" subtitle:@"观看距离小于 300mm 时显示提示条" action:@selector(onEyeAlertChanged:)];
+    self.plusSwitch     = [self addSwitchTo:s2 title:@"Plus 子像素增强" subtitle:@"子像素交织提升亮度；参数缺失时会偏绿，可关闭对比" action:@selector(onPlusChanged:)];
 
     // 3. Calibration & Parameter Sync
     [self addSectionHeader:@"光栅校准与全局参数"];
@@ -561,6 +563,7 @@
     self.eyeTrackSwitch.on = e.eyeTrackingEnabled;
     self.eyeDistSwitch.on = e.showEyeDistance;
     self.eyeAlertSwitch.on = e.showEyeDistanceAlert;
+    self.plusSwitch.on = e.plusModeEnabled;
     [self refreshSourceButtonHighlights];
 }
 
@@ -666,6 +669,12 @@
 
 - (void)onEyeAlertChanged:(UISwitch *)sw {
     [L3DEngine shared].showEyeDistanceAlert = sw.on;
+}
+
+- (void)onPlusChanged:(UISwitch *)sw {
+    L3DEngine *e = [L3DEngine shared];
+    e.plusModeEnabled = sw.on;
+    [e applyPlusModeSetting];
 }
 
 - (void)onScreenshot {
