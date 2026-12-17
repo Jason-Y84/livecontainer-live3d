@@ -188,12 +188,6 @@ static BOOL L3DComputeLayerOnScreenInfo(CALayer *lay,
 @property (nonatomic, assign) CFTimeInterval lastPresentTime;
 @property (nonatomic, assign) NSUInteger lastInputWidth;
 @property (nonatomic, assign) NSUInteger lastInputHeight;
-// 几何去抖：候选尺寸需连续稳定多次且持续一小段时间才真正应用。
-// 模态面板弹出/键盘/旋转动画期间几何会连续变化，每次都改 drawableSize 会让
-// CAMetalLayer 反复申请新 drawable、旧 drawable 被判过期丢弃 → 连续掉帧（画面一卡一卡）。
-@property (nonatomic, assign) CGSize pendingDrawableSize;
-@property (nonatomic, assign) int pendingStableCount;
-@property (nonatomic, assign) CFTimeInterval pendingSince;
 @end
 
 @implementation L3DOverlayGeometryCache
@@ -298,6 +292,7 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
             return;
         }
     }
+
     // Never block vtDecodeQueue: drop ONLY the 3D render if previous frame is still rendering!
     if (gVTRenderInFlight.load(std::memory_order_acquire) &&
         (nowT - gVTRenderStart.load(std::memory_order_relaxed)) > 0.6) {
@@ -855,34 +850,6 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
 
     // Only update CoreAnimation frame/hidden on main thread; serialize drawableSize updates
     // on renderQueue right before nextDrawable so resize/rotation NEVER races with Metal!
-    // ---- 几何去抖（根治面板弹出/动画期间的掉帧）----
-    // 只有目标尺寸与当前 drawableSize 不同时才需要"等待稳定"；一旦稳定就一次性应用，
-    // 期间保持旧几何不变，渲染路径继续用旧尺寸输出，绝不出现"新尺寸旧 drawable"的丢帧窗口。
-    CGSize curDrawable = overlay.drawableSize;
-    BOOL sizeDiff = (fabs(curDrawable.width - targetDrawableSize.width) >= 0.5 ||
-                     fabs(curDrawable.height - targetDrawableSize.height) >= 0.5);
-    if (sizeDiff) {
-        CFTimeInterval now = CACurrentMediaTime();
-        BOOL sameAsPending = (fabs(cache.pendingDrawableSize.width - targetDrawableSize.width) < 0.5 &&
-                              fabs(cache.pendingDrawableSize.height - targetDrawableSize.height) < 0.5);
-        if (!sameAsPending || cache.pendingStableCount <= 0) {
-            cache.pendingDrawableSize = targetDrawableSize;
-            cache.pendingStableCount = 1;
-            cache.pendingSince = now;
-            return;  // 先不应用，等它稳定
-        }
-        cache.pendingStableCount += 1;
-        // 需连续稳定 >= 2 次且持续 >= 120ms，才认为不是动画中间态
-        if (cache.pendingStableCount < 2 || (now - cache.pendingSince) < 0.12) {
-            return;
-        }
-        L3DDiagLog(@"Overlay geometry settled: %.0fx%.0f -> %.0fx%.0f (stable=%d)",
-                   curDrawable.width, curDrawable.height,
-                   targetDrawableSize.width, targetDrawableSize.height,
-                   cache.pendingStableCount);
-    }
-    cache.pendingStableCount = 0;
-
     BOOL frameDiff = (fabs(overlay.frame.origin.x - snappedOverlayFrame.origin.x) > 0.05 ||
                       fabs(overlay.frame.origin.y - snappedOverlayFrame.origin.y) > 0.05 ||
                       fabs(overlay.frame.size.width - snappedOverlayFrame.size.width) > 0.05 ||
