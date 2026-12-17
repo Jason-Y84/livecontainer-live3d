@@ -919,8 +919,8 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
         if (!drawable || !drawable.texture) return;
 
         // Drop stale-sized drawable mid-resize so CoreAnimation NEVER stretches lenticular pixels!
-        if (fabs((double)drawable.texture.width - targetSz.width) >= 1.0 ||
-            fabs((double)drawable.texture.height - targetSz.height) >= 1.0) {
+        if (fabs((double)drawable.texture.width - overlay.drawableSize.width) >= 1.0 ||
+            fabs((double)drawable.texture.height - overlay.drawableSize.height) >= 1.0) {
             return;
         }
 
