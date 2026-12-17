@@ -568,7 +568,7 @@
     self.eyeTrackSwitch = [self addSwitchTo:s2 title:@"人眼跟踪" subtitle:@"前置摄像头实时追踪双眼位置与距离" action:@selector(onEyeTrackChanged:)];
     self.eyeDistSwitch  = [self addSwitchTo:s2 title:@"显示人眼距离" subtitle:@"在屏幕右上角显示实时观看距离 (mm)" action:@selector(onEyeDistChanged:)];
     self.eyeAlertSwitch = [self addSwitchTo:s2 title:@"距离过近提醒" subtitle:@"观看距离小于 300mm 时显示提示条" action:@selector(onEyeAlertChanged:)];
-    self.plusSwitch     = [self addSwitchTo:s2 title:@"Plus 子像素增强" subtitle:@"对比用：切换后探针会各存一张输出图（probe_out_plus0/1），用于确认它是否改变交织密度" action:@selector(onPlusChanged:)];
+    self.plusSwitch     = [self addSwitchTo:s2 title:@"Plus 子像素增强" subtitle:@"默认关闭：开启会整列关掉约 28% 的子像素，画面明显变暗（实测整屏亮度比 0.37→0.19）" action:@selector(onPlusChanged:)];
 
     // 3. Calibration & Parameter Sync
     [self addSectionHeader:@"光栅校准与全局参数"];

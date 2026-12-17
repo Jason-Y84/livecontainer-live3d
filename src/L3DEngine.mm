@@ -298,6 +298,14 @@ static void L3DApplyScreenBrightnessBoost(BOOL wantBoost) {
         CGFloat target = MAX(0.0, MIN(1.0, gTargetScreenBrightness));
         if (fabs(scr.brightness - target) > 0.01) {
             scr.brightness = target;
+            // 自检：读回实际值。若读回仍不等于 target，说明本环境下 UIScreen.brightness 被系统忽略/回弹，
+            // 这时只能靠“像素增益”兜底（会被日志直接指出，不用再猜）。
+            static CFTimeInterval lastLog = 0.0;
+            CFTimeInterval now = CACurrentMediaTime();
+            if (now - lastLog > 3.0) {
+                lastLog = now;
+                L3DDiagLog(@"ScreenBrightness apply target=%.2f actualReadBack=%.2f", target, scr.brightness);
+            }
         }
     } else if (gScreenBrightnessOverridden.load(std::memory_order_acquire)) {
         gScreenBrightnessOverridden.store(false, std::memory_order_release);
@@ -521,7 +529,9 @@ static NSString *const kL3DBoostMSL =
         _eyeTrackingEnabled = YES;
         _showEyeDistance = YES;
         _showEyeDistanceAlert = YES;
-        _plusModeEnabled = YES;               // 官方3D效果增强默认开启
+        // Plus 子像素增强会整列关闭约 28% 的子像素（实测 black 22%->45.7%、亮度比 0.37->0.19），
+        // 只会让画面更暗，默认关闭。
+        _plusModeEnabled = NO;
         _aiDepthStrength = 2.0f;              // Depth Anything V2 立体深度强度 (0.5 ~ 5.0)
         _atomicAiDepthStrength.store(2.0f, std::memory_order_relaxed);
         _brightnessGain = 1.0f;               // 像素增益默认关闭（过高会泛白），亮度靠屏幕亮度补偿
@@ -739,49 +749,6 @@ static NSString *const kL3DBoostMSL =
         return [(id)apiCls checkADJustData];
     }
     return NO;
-}
-
-// 把纹理回读并保存为 PNG，用于像素级对比输入帧与交织输出
-static BOOL L3DSaveTexturePNG(id<MTLTexture> tex, NSString *path, id<MTLDevice> dev, id<MTLCommandQueue> queue) {
-    if (!tex || !path.length || !dev || !queue) return NO;
-    NSUInteger w = tex.width, h = tex.height;
-    if (w < 2 || h < 2) return NO;
-    NSUInteger bpr = w * 4;
-    id<MTLBuffer> buf = [dev newBufferWithLength:bpr * h options:MTLResourceStorageModeShared];
-    if (!buf) return NO;
-    id<MTLCommandBuffer> cb = [queue commandBuffer];
-    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-    [blit copyFromTexture:tex
-              sourceSlice:0
-              sourceLevel:0
-             sourceOrigin:MTLOriginMake(0, 0, 0)
-               sourceSize:MTLSizeMake(w, h, 1)
-                 toBuffer:buf
-        destinationOffset:0
-   destinationBytesPerRow:bpr
- destinationBytesPerImage:bpr * h];
-    [blit endEncoding];
-    [cb commit];
-    [cb waitUntilCompleted];
-
-    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef ctx = CGBitmapContextCreate(buf.contents, w, h, 8, bpr, cs,
-                                             kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
-    if (!ctx) {
-        CGColorSpaceRelease(cs);
-        return NO;
-    }
-    CGImageRef img = CGBitmapContextCreateImage(ctx);
-    BOOL ok = NO;
-    if (img) {
-        UIImage *ui = [UIImage imageWithCGImage:img];
-        NSData *png = UIImagePNGRepresentation(ui);
-        ok = (png != nil) && [png writeToFile:path atomically:YES];
-        CGImageRelease(img);
-    }
-    CGContextRelease(ctx);
-    CGColorSpaceRelease(cs);
-    return ok;
 }
 
 
@@ -1422,18 +1389,14 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
         L3DProbeChannelStats(drawable.texture, dev, self.swapBlitQueue, outRGB, outOn, &blackOut);
         double lumIn = 0.2126 * inRGB[0] + 0.7152 * inRGB[1] + 0.0722 * inRGB[2];
         double lumOut = 0.2126 * outRGB[0] + 0.7152 * outRGB[1] + 0.0722 * outRGB[2];
-        L3DDiagLog(@"Probe frame=%lu plus=%d gain=%.2f | in R/G/B %.1f/%.1f/%.1f (on %.0f/%.0f/%.0f%%)"
+        L3DDiagLog(@"Probe frame=%lu plus=%d gain=%.2f fmt=%lu->%lu | in R/G/B %.1f/%.1f/%.1f (on %.0f/%.0f/%.0f%%)"
                    " | out R/G/B %.1f/%.1f/%.1f (on %.0f/%.0f/%.0f%%) black=%.1f%% | lumaRatio=%.3f",
                    (unsigned long)probeAt, (int)self.plusModeEnabled,
                    _atomicBrightnessGain.load(std::memory_order_relaxed),
+                   (unsigned long)texToRender.pixelFormat, (unsigned long)drawable.texture.pixelFormat,
                    inRGB[0], inRGB[1], inRGB[2], inOn[0], inOn[1], inOn[2],
                    outRGB[0], outRGB[1], outRGB[2], outOn[0], outOn[1], outOn[2],
                    blackOut, (lumIn > 0.5) ? (lumOut / lumIn) : -1.0);
-        NSString *tag = [NSString stringWithFormat:@"plus%d_f%lu", (int)self.plusModeEnabled, (unsigned long)probeAt];
-        NSString *dir = L3DGetSharedConfigDir();
-        BOOL okIn = L3DSaveTexturePNG(texToRender, [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"probe_in_%@.png", tag]], dev, self.swapBlitQueue);
-        BOOL okOut = L3DSaveTexturePNG(drawable.texture, [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"probe_out_%@.png", tag]], dev, self.swapBlitQueue);
-        L3DDiagLog(@"ProbePNG %@ input=%d output=%d", tag, (int)okIn, (int)okOut);
     }
 
     if (res >= 0) {
