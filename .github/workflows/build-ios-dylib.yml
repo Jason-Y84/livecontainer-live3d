@@ -4,6 +4,11 @@ on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      export_model:
+        description: '同时导出并编译 Depth Anything V2 模型（耗时，仅模型变更时需要）'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -48,6 +53,7 @@ jobs:
           fi
 
   export-depth-model:
+    if: github.event_name == 'workflow_dispatch' && inputs.export_model == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source
