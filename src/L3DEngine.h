@@ -80,6 +80,8 @@ void L3DRefreshCachedScreenOrientation(void);
 - (void)reloadAfterCalibrationSync;
 // 校准完成后导出 SDK 参数并回灌，让 SDK 自己写出本地 showpara.json + Keychain UUID
 - (void)persistCalibrationToLocalFiles;
+// 把参数字符串按官方结构写成 showpara.json（SDK 自身写盘失效时的兜底）
+- (BOOL)writeCalibrationFileFromParamsString:(NSString *)params;
 - (nullable NSString *)readUUIDFromLocalConfig;
 
 // Called by Video/Metal/PtCore hooks whenever a synthesizable video or 3D surface is active

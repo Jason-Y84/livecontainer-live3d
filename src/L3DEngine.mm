@@ -1568,9 +1568,47 @@ static NSString *L3DFindUUIDInJSONObject(id obj) {
     if (p.length > 8) {
         BOOL ok = [self apply3DFanParamsString:p];
         L3DDiagLog(@"persistCalibration flushParams ok=%d", (int)ok);
-        if (ok) return;
     }
+    // flushParams 在重签注入环境里会返回成功但磁盘无文件，这里按官方文件结构自行落盘
+    BOOL wrote = [self writeCalibrationFileFromParamsString:p];
+    L3DDiagLog(@"persistCalibration writeShowpara=%d", (int)wrote);
     [self reloadAfterCalibrationSync];
+    Class apiCls = L3DGetMS3DApiClass();
+    BOOL check = (apiCls && [apiCls respondsToSelector:@selector(checkADJustData)]) ? [(id)apiCls checkADJustData] : NO;
+    L3DDiagLog(@"persistCalibration afterReload checkADJustData=%d", (int)check);
+}
+
+// 把 getParams 导出的参数字典写成官方 showpara.json 结构（State/Describe/Data/KeyId）
+- (BOOL)writeCalibrationFileFromParamsString:(NSString *)params {
+    if (params.length < 9) return NO;
+    NSData *raw = [params dataUsingEncoding:NSUTF8StringEncoding];
+    id obj = raw ? [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil] : nil;
+    if (![obj isKindOfClass:[NSDictionary class]]) {
+        L3DDiagLog(@"writeShowpara: params is not JSON");
+        return NO;
+    }
+    NSDictionary *src = (NSDictionary *)obj;
+    id data = [src[@"Data"] isKindOfClass:[NSDictionary class]] ? src[@"Data"] : src;
+    if (![data isKindOfClass:[NSDictionary class]]) return NO;
+
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    out[@"State"] = @"true";
+    out[@"Describe"] = @"ok!";
+    out[@"Data"] = data;
+    out[@"KeyId"] = src[@"KeyId"] ?: @(0);
+    NSData *json = [NSJSONSerialization dataWithJSONObject:out options:0 error:nil];
+    if (!json) return NO;
+
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    BOOL any = NO;
+    for (NSString *dir in @[L3DGetSharedConfigDir() ?: @"", docs ?: @""]) {
+        if (!dir.length) continue;
+        NSString *path = [dir stringByAppendingPathComponent:@"showpara.json"];
+        BOOL ok = [json writeToFile:path atomically:YES];
+        L3DDiagLog(@"writeShowpara -> %@ ok=%d bytes=%lu", path, (int)ok, (unsigned long)json.length);
+        if (ok) any = YES;
+    }
+    return any;
 }
 
 @end
