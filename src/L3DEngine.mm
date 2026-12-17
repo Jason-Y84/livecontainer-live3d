@@ -653,7 +653,43 @@ BOOL L3DCurrentScreenIsLandscape(CGFloat fallbackW, CGFloat fallbackH) {
     return NO;
 }
 
-// S3dapi 的校准文件结构随版本变化，这里递归查找 UUID 字段，避免绑死在某个层级
+// 采样纹理平均亮度（0-255），用于量化 3D 交织输出相对输入帧的衰减
+static double L3DProbeMeanLuma(id<MTLTexture> tex, id<MTLDevice> dev, id<MTLCommandQueue> queue) {
+    if (!tex || !dev || !queue) return -1.0;
+    NSUInteger w = tex.width, h = tex.height;
+    if (w < 2 || h < 2) return -1.0;
+    NSUInteger bpr = w * 4;
+    id<MTLBuffer> buf = [dev newBufferWithLength:bpr * h options:MTLResourceStorageModeShared];
+    if (!buf) return -1.0;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    [blit copyFromTexture:tex
+              sourceSlice:0
+              sourceLevel:0
+             sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(w, h, 1)
+                 toBuffer:buf
+        destinationOffset:0
+   destinationBytesPerRow:bpr
+ destinationBytesPerImage:bpr * h];
+    [blit endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+
+    const uint8_t *p = (const uint8_t *)buf.contents;
+    double sum = 0;
+    NSUInteger n = 0;
+    for (NSUInteger y = 0; y < h; y += 8) {
+        const uint8_t *row = p + y * bpr;
+        for (NSUInteger x = 0; x < w; x += 8) {
+            const uint8_t *px = row + x * 4;  // BGRA8
+            sum += 0.0722 * px[0] + 0.7152 * px[1] + 0.2126 * px[2];
+            n++;
+        }
+    }
+    return n ? (sum / (double)n) : -1.0;
+}
+
 static NSString *L3DFindUUIDInJSONObject(id obj) {
     if ([obj isKindOfClass:[NSDictionary class]]) {
         NSString *direct = ((NSDictionary *)obj)[@"UUID"];
@@ -1135,6 +1171,16 @@ static NSString *L3DFindUUIDInJSONObject(id obj) {
                                     viewW:renderViewW
                                     viewH:viewH];
     [self.api setDrawable:nil renderPassDescriptor:nil];
+
+    // 量化探针：比较输入帧与交织输出（含黑列）的平均亮度，用于定位整体变暗
+    NSUInteger probeAt = self.renderedFrameCount + 1;
+    if (!forCalibMode && (probeAt == 30 || probeAt == 60 || probeAt == 120)) {
+        double lumaIn = L3DProbeMeanLuma(texToRender, dev, self.swapBlitQueue);
+        double lumaOut = L3DProbeMeanLuma(drawable.texture, dev, self.swapBlitQueue);
+        L3DDiagLog(@"LumaProbe frame=%lu in=%.1f out=%.1f ratio=%.3f",
+                   (unsigned long)probeAt, lumaIn, lumaOut,
+                   (lumaIn > 0.5) ? (lumaOut / lumaIn) : -1.0);
+    }
 
     if (res >= 0) {
         if (!forCalibMode) {
