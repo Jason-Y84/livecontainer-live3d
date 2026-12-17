@@ -1750,18 +1750,27 @@ static void L3DPersistKeychainUUID(NSString *uuid) {
 
     [self.renderLock lock];
     id<L3DMS3DApiProtocol> api = self.api;
+    // 这些 getter 直接解引用内部 S3DParam。InitMetal 返回 1 时 S3DParam 也可能还没构造，
+    // 一旦在“从未真实渲染过一帧”的状态下调用就会 SIGSEGV（S3DParam::GetLcdWp, far=0xa8），
+    // 这是崩溃而非 ObjC 异常，@try 接不住，只能靠“已渲染过帧”作为前置条件守住。
+    BOOL parametricReady = (api != nil && self.isS3DReady && self.initReturnCode > 0 &&
+                            self.isCalibrated && self.renderedFrameCount > 0);
     if (api && self.isS3DReady && self.initReturnCode > 0 && self.isCalibrated) {
-        [s appendString:@"\n--- 光栅光学参数 ---\n"];
-        if ([api respondsToSelector:@selector(getLcdCurrL)])     [s appendFormat:@"CurrL: %.2f mm\n", [api getLcdCurrL]];
-        if ([api respondsToSelector:@selector(getLcdBestL)])     [s appendFormat:@"BestL: %.2f mm\n", [api getLcdBestL]];
-        if ([api respondsToSelector:@selector(getLcdCotA)])      [s appendFormat:@"CotA: %.6f\n", [api getLcdCotA]];
-        if ([api respondsToSelector:@selector(getLcdCotB)])      [s appendFormat:@"CotB: %.6f\n", [api getLcdCotB]];
-        if ([api respondsToSelector:@selector(getLcdD)])         [s appendFormat:@"LcdD: %.6f\n", [api getLcdD]];
-        if ([api respondsToSelector:@selector(getLcdWp)])        [s appendFormat:@"LcdWp: %.6f\n", [api getLcdWp]];
-        if ([api respondsToSelector:@selector(getLcdLineWidth)]) [s appendFormat:@"LineWidth: %.6f\n", [api getLcdLineWidth]];
-        if ([api respondsToSelector:@selector(getLcdCover)])     [s appendFormat:@"LcdCover: %.6f\n", [api getLcdCover]];
-        if ([api respondsToSelector:@selector(getUserRotate)])   [s appendFormat:@"UserRotate: %.6f\n", [api getUserRotate]];
-        if ([api respondsToSelector:@selector(getUserMove)])     [s appendFormat:@"UserMove: %.6f\n", [api getUserMove]];
+        if (!parametricReady) {
+            [s appendString:@"\n（请先开启一次 3D 并播放至少一帧，才能读取底层 S3DParam 光学参数）\n"];
+        } else {
+            [s appendString:@"\n--- 光栅光学参数 ---\n"];
+            if ([api respondsToSelector:@selector(getLcdCurrL)])     [s appendFormat:@"CurrL: %.2f mm\n", [api getLcdCurrL]];
+            if ([api respondsToSelector:@selector(getLcdBestL)])     [s appendFormat:@"BestL: %.2f mm\n", [api getLcdBestL]];
+            if ([api respondsToSelector:@selector(getLcdCotA)])      [s appendFormat:@"CotA: %.6f\n", [api getLcdCotA]];
+            if ([api respondsToSelector:@selector(getLcdCotB)])      [s appendFormat:@"CotB: %.6f\n", [api getLcdCotB]];
+            if ([api respondsToSelector:@selector(getLcdD)])         [s appendFormat:@"LcdD: %.6f\n", [api getLcdD]];
+            if ([api respondsToSelector:@selector(getLcdWp)])        [s appendFormat:@"LcdWp: %.6f\n", [api getLcdWp]];
+            if ([api respondsToSelector:@selector(getLcdLineWidth)]) [s appendFormat:@"LineWidth: %.6f\n", [api getLcdLineWidth]];
+            if ([api respondsToSelector:@selector(getLcdCover)])     [s appendFormat:@"LcdCover: %.6f\n", [api getLcdCover]];
+            if ([api respondsToSelector:@selector(getUserRotate)])   [s appendFormat:@"UserRotate: %.6f\n", [api getUserRotate]];
+            if ([api respondsToSelector:@selector(getUserMove)])     [s appendFormat:@"UserMove: %.6f\n", [api getUserMove]];
+        }
     }
     [self.renderLock unlock];
     return s;
