@@ -63,9 +63,6 @@ void L3DRefreshCachedScreenOrientation(void);
 // 这才是“暗”的正确补偿：光栅只点亮部分子像素，暗屏下环境反射盖过画面 -> 发灰偏色。
 @property (nonatomic, assign) BOOL screenBrightnessBoost;      // 默认 YES
 @property (nonatomic, assign) float screenBrightnessTarget;    // 0.5 ~ 1.0，默认 1.0
-// 控制面板是否盖在上面（Alert 级独立窗口）。为 YES 时把合成帧率降到 ~15Hz：
-// 面板遮挡会降低图层合成优先级，CAMetalLayer 拿不到 drawable 时空转会表现为画面卡顿。
-@property (nonatomic, assign) BOOL uiPanelVisible;
 
 // When YES, normal app video/game hooks pause S3dapi rendering so calibration has exclusive access
 @property (nonatomic, assign) BOOL isCalibrating;

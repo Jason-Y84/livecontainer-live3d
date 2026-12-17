@@ -51,6 +51,9 @@ static std::atomic<int> gGLBgRaSupport{0}; // 0=untested, 1=BGRA supported, -1=R
 // Moonlight / AVSampleBufferDisplayLayer hardware VideoToolbox state
 static std::atomic<bool> gVTRenderInFlight{false};
 static std::atomic<double> gVTRenderStart{0.0};
+// 连续拿不到 CAMetalDrawable 的次数。只有真的抢不到（面板遮挡等）才自适应降频，
+// 正常情况下不降帧率。
+static std::atomic<int> gNilDrawableStreak{0};
 static std::atomic<double> gLastVTRenderSubmitTime{0.0};
 static std::atomic<bool> gRequestMoonlightIDR{false};
 static std::atomic<double> gLastIDRRequestTime{0.0};
@@ -292,9 +295,9 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
             return;
         }
     }
-    // 控制面板打开时降到 ~15Hz：面板是 Alert 级窗口，盖住宿主后 CA 会降低合成优先级，
-    // CAMetalLayer 更难拿到 drawable；继续全速提交只会空转+丢帧，反而看起来一卡一卡。
-    if ([L3DEngine shared].uiPanelVisible) {
+    // 自适应降频：只有连续抢不到 drawable（面板遮挡等）时才降到 ~15Hz。
+    // 正常情况下即使面板开着也保持原帧率。
+    if (gNilDrawableStreak.load(std::memory_order_acquire) >= 6) {
         double prevSub = gLastVTRenderSubmitTime.load(std::memory_order_relaxed);
         if ((nowT - prevSub) < (1.0 / 15.0)) {
             return;
@@ -936,7 +939,11 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
         }
 
         id<CAMetalDrawable> drawable = [overlay nextDrawable];
-        if (!drawable || !drawable.texture) return;
+        if (!drawable || !drawable.texture) {
+            gNilDrawableStreak.fetch_add(1, std::memory_order_acq_rel);
+            return;
+        }
+        gNilDrawableStreak.store(0, std::memory_order_release);
 
         // Drop stale-sized drawable mid-resize so CoreAnimation NEVER stretches lenticular pixels!
         if (fabs((double)drawable.texture.width - targetSz.width) >= 1.0 ||
