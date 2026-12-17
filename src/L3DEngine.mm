@@ -6,6 +6,8 @@
 #import "L3DVideoHook.h"
 #import "S3DApiBridge.h"
 #import <AVFoundation/AVFoundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <UIKit/UIKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <QuartzCore/QuartzCore.h>
@@ -653,7 +655,49 @@ BOOL L3DCurrentScreenIsLandscape(CGFloat fallbackW, CGFloat fallbackH) {
     return NO;
 }
 
-// 采样纹理平均亮度（0-255），用于量化 3D 交织输出相对输入帧的衰减
+// 把纹理回读并保存为 PNG，用于像素级对比输入帧与交织输出
+static BOOL L3DSaveTexturePNG(id<MTLTexture> tex, NSString *path, id<MTLDevice> dev, id<MTLCommandQueue> queue) {
+    if (!tex || !path.length || !dev || !queue) return NO;
+    NSUInteger w = tex.width, h = tex.height;
+    if (w < 2 || h < 2) return NO;
+    NSUInteger bpr = w * 4;
+    id<MTLBuffer> buf = [dev newBufferWithLength:bpr * h options:MTLResourceStorageModeShared];
+    if (!buf) return NO;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    [blit copyFromTexture:tex
+              sourceSlice:0
+              sourceLevel:0
+             sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(w, h, 1)
+                 toBuffer:buf
+        destinationOffset:0
+   destinationBytesPerRow:bpr
+ destinationBytesPerImage:bpr * h];
+    [blit endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(buf.contents, w, h, 8, bpr, cs,
+                                             kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+    if (!ctx) {
+        CGColorSpaceRelease(cs);
+        return NO;
+    }
+    CGImageRef img = CGBitmapContextCreateImage(ctx);
+    BOOL ok = NO;
+    if (img) {
+        UIImage *ui = [UIImage imageWithCGImage:img];
+        NSData *png = UIImagePNGRepresentation(ui);
+        ok = (png != nil) && [png writeToFile:path atomically:YES];
+        CGImageRelease(img);
+    }
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+    return ok;
+}
+
 static double L3DProbeMeanLuma(id<MTLTexture> tex, id<MTLDevice> dev, id<MTLCommandQueue> queue) {
     if (!tex || !dev || !queue) return -1.0;
     NSUInteger w = tex.width, h = tex.height;
@@ -1180,6 +1224,14 @@ static NSString *L3DFindUUIDInJSONObject(id obj) {
         L3DDiagLog(@"LumaProbe frame=%lu in=%.1f out=%.1f ratio=%.3f",
                    (unsigned long)probeAt, lumaIn, lumaOut,
                    (lumaIn > 0.5) ? (lumaOut / lumaIn) : -1.0);
+        if (probeAt == 30) {
+            NSString *dir = L3DGetSharedConfigDir();
+            NSString *pIn = [dir stringByAppendingPathComponent:@"probe_input.png"];
+            NSString *pOut = [dir stringByAppendingPathComponent:@"probe_output.png"];
+            BOOL okIn = L3DSaveTexturePNG(texToRender, pIn, dev, self.swapBlitQueue);
+            BOOL okOut = L3DSaveTexturePNG(drawable.texture, pOut, dev, self.swapBlitQueue);
+            L3DDiagLog(@"ProbePNG input=%d output=%d", (int)okIn, (int)okOut);
+        }
     }
 
     if (res >= 0) {
