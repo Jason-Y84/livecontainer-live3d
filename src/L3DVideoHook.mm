@@ -714,7 +714,7 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
         }
         overlay = [CAMetalLayer layer];
         overlay.device = self.device;
-        overlay.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        overlay.pixelFormat = MTLPixelFormatBGRA8Unorm_srgb;  // S3dapi 输出为线性值，必须用 sRGB 目标做编码，否则整体变暗
         overlay.framebufferOnly = NO;
         overlay.opaque = YES;
         overlay.allowsNextDrawableTimeout = YES;
