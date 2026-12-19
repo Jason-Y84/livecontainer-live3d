@@ -754,9 +754,13 @@ static CVPixelBufferRef swizzled_flutterTextureCopyPixelBuffer(id self, SEL _cmd
     if (!pb) return pb;
     if (![L3DEngine shared].isActive) return pb;
 
+    // 只有 AI 2D→3D 模式才限 30Hz（与 Moonlight-VT 完全一致的策略）；
+    // 真 SBS 直通必须跑满 60fps，否则会被砍成 30fps（实测帧率减半）。
+    // 非 AI 模式仅用 8ms 门做同帧去重。
     double now = CACurrentMediaTime();
+    double minGap = ([L3DEngine shared].sourceFormat == L3DSourceFormat2D) ? (1.0 / 33.0) : (1.0 / 120.0);
     double prev = gLastFlutterTexSubmit.load(std::memory_order_relaxed);
-    if (now - prev < (1.0 / 33.0)) return pb;
+    if (now - prev < minGap) return pb;
     if (!gLastFlutterTexSubmit.compare_exchange_strong(prev, now, std::memory_order_relaxed)) return pb;
 
     CVPixelBufferRetain(pb);
@@ -1547,10 +1551,11 @@ static CVPixelBufferRef swizzled_copyPixelBuffer(AVPlayerItemVideoOutput *self, 
     // 我们自己创建的 output 由 displayLink 轮询处理，避免同一帧被渲染两次
     if ([objc_getAssociatedObject(self, kL3DOwnOutputKey) boolValue]) return pb;
 
-    // 30Hz 限流 + CAS 抢占，避免多播放线程重复提交
+    // 同 FlutterTexture：AI 模式限 30Hz，SBS 直通不限（仅 8ms 同帧去重）
     double now = CACurrentMediaTime();
+    double minGap = ([L3DEngine shared].sourceFormat == L3DSourceFormat2D) ? (1.0 / 33.0) : (1.0 / 120.0);
     double prev = gLastDirectPullSubmit.load(std::memory_order_relaxed);
-    if (now - prev < (1.0 / 33.0)) return pb;
+    if (now - prev < minGap) return pb;
     if (!gLastDirectPullSubmit.compare_exchange_strong(prev, now, std::memory_order_relaxed)) return pb;
 
     CVPixelBufferRetain(pb);
