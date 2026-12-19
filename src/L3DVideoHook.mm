@@ -755,10 +755,10 @@ static CVPixelBufferRef swizzled_flutterTextureCopyPixelBuffer(id self, SEL _cmd
     if (![L3DEngine shared].isActive) return pb;
 
     // 只有 AI 2D→3D 模式才限 30Hz（与 Moonlight-VT 完全一致的策略）；
-    // 真 SBS 直通必须跑满 60fps，否则会被砍成 30fps（实测帧率减半）。
-    // 非 AI 模式仅用 8ms 门做同帧去重。
+    // 左右/上下/VR180/VR360 等真 3D 格式必须全帧率输出，否则会被砍成 30fps。
+    // 非 AI 模式仅用 3ms 门做同帧去重（不构成帧率上限，120Hz 也不受影响）。
     double now = CACurrentMediaTime();
-    double minGap = ([L3DEngine shared].sourceFormat == L3DSourceFormat2D) ? (1.0 / 33.0) : (1.0 / 120.0);
+    double minGap = ([L3DEngine shared].sourceFormat == L3DSourceFormat2D) ? (1.0 / 33.0) : 0.003;
     double prev = gLastFlutterTexSubmit.load(std::memory_order_relaxed);
     if (now - prev < minGap) return pb;
     if (!gLastFlutterTexSubmit.compare_exchange_strong(prev, now, std::memory_order_relaxed)) return pb;
@@ -1551,9 +1551,9 @@ static CVPixelBufferRef swizzled_copyPixelBuffer(AVPlayerItemVideoOutput *self, 
     // 我们自己创建的 output 由 displayLink 轮询处理，避免同一帧被渲染两次
     if ([objc_getAssociatedObject(self, kL3DOwnOutputKey) boolValue]) return pb;
 
-    // 同 FlutterTexture：AI 模式限 30Hz，SBS 直通不限（仅 8ms 同帧去重）
+    // 同 FlutterTexture：只有 AI 模式限 30Hz，其余真 3D 格式仅 3ms 同帧去重
     double now = CACurrentMediaTime();
-    double minGap = ([L3DEngine shared].sourceFormat == L3DSourceFormat2D) ? (1.0 / 33.0) : (1.0 / 120.0);
+    double minGap = ([L3DEngine shared].sourceFormat == L3DSourceFormat2D) ? (1.0 / 33.0) : 0.003;
     double prev = gLastDirectPullSubmit.load(std::memory_order_relaxed);
     if (now - prev < minGap) return pb;
     if (!gLastDirectPullSubmit.compare_exchange_strong(prev, now, std::memory_order_relaxed)) return pb;
@@ -1672,8 +1672,9 @@ static void L3DCaptureCurrentRenderbuffer(EAGLContext *ctx) {
 
     double now = CACurrentMediaTime();
     double prev = gLastGLCaptureTime.load(std::memory_order_relaxed);
-    // Lock cleanly to 30 Hz on 60Hz displays (1/33s = 30.3ms avoids beat-skipping down to 20fps!)
-    if ((now - prev) < (1.0 / 33.0)) return;
+    // 只有 AI 2D→3D 需要锁 30Hz（1/33s 避免 60Hz VSync 拍频掉到 20fps）；
+    // 左右/上下/VR180/VR360 等真 3D 格式必须全帧率输出，不能限流。
+    if ([L3DEngine shared].sourceFormat == L3DSourceFormat2D && (now - prev) < (1.0 / 33.0)) return;
 
     if (gGLInFlight.load(std::memory_order_acquire) &&
         (now - gGLInFlightStart.load(std::memory_order_relaxed)) > 0.5) {
