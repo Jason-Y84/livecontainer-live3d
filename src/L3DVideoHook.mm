@@ -32,6 +32,8 @@ static const void *kL3DDownSizeKey = &kL3DDownSizeKey;
 static const void *kL3DGLInteropRingKey = &kL3DGLInteropRingKey;
 static const void *kL3DGeometryCacheKey = &kL3DGeometryCacheKey;
 static const void *kL3DKeepAwakeTagKey = &kL3DKeepAwakeTagKey;
+// 标记“我们自己创建”的 AVPlayerItemVideoOutput，避免 DirectPull 后端重复渲染同一帧
+static const void *kL3DOwnOutputKey = &kL3DOwnOutputKey;
 
 void L3DMarkOwnKeepAwakeLayer(id layerOrPlayer) {
     if (!layerOrPlayer) return;
@@ -236,6 +238,7 @@ static BOOL L3DComputeLayerOnScreenInfo(CALayer *lay,
 - (nullable id<MTLTexture>)reusableTextureForOwner:(CALayer *)owner width:(NSUInteger)w height:(NSUInteger)h format:(MTLPixelFormat)fmt;
 - (void)scanAllWindowsForVideoLayers;
 - (void)maintainActiveOverlays;
+- (nullable CALayer *)bestVisibleMetalOwnerLayer;
 - (void)refreshActiveState;
 @end
 
@@ -683,6 +686,45 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
     }
 }
 
+// 收集所有非我们自己的 CAMetalLayer（Flutter 的 FlutterMetalLayer、自绘 Metal 播放器都是这一类）
+static void L3DCollectMetalLayers(CALayer *layer, int depth, NSMutableArray<CALayer *> *out) {
+    if (!layer || depth > 24) return;
+    if ([layer isKindOfClass:[CAMetalLayer class]] && !L3DIsOwnMetalLayer((CAMetalLayer *)layer)) {
+        [out addObject:layer];
+    }
+    for (CALayer *sub in [layer.sublayers copy]) {
+        L3DCollectMetalLayers(sub, depth + 1, out);
+    }
+}
+
+// DirectPull 后端的叠加宿主：取屏幕上可见面积最大的 CAMetalLayer。
+// Flutter / video_player 全程不创建 AVPlayerLayer，视频被合成进唯一的 FlutterMetalLayer，
+// 所以只能把叠加层挂在它上面（此时它是整屏，几何与官方全屏画布一致）。
+- (CALayer *)bestVisibleMetalOwnerLayer {
+    if (![NSThread isMainThread]) return nil;
+    NSMutableArray<CALayer *> *candidates = [NSMutableArray array];
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                if (w.hidden || w.alpha <= 0.01f) continue;
+                L3DCollectMetalLayers(w.layer, 0, candidates);
+            }
+        }
+    }
+    CALayer *best = nil;
+    CGFloat bestArea = 0.0;
+    for (CALayer *lay in candidates) {
+        CGFloat visArea = 0.0;
+        if (!L3DComputeLayerOnScreenInfo(lay, NULL, &visArea, NULL)) continue;
+        if (!best || visArea > bestArea) {
+            best = lay;
+            bestArea = visArea;
+        }
+    }
+    return best;
+}
+
 - (AVPlayerItemVideoOutput *)attachOutputIfNeededForPlayer:(AVPlayer *)player {
     AVPlayerItem *item = player.currentItem;
     if (!item) return nil;
@@ -698,6 +740,8 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
     output.suppressesPlayerRendering = NO;
     [item addOutput:output];
     objc_setAssociatedObject(item, kL3DVideoOutputKey, output, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // 自己的 output 由 displayLink 轮询处理，DirectPull 钩子必须跳过它，否则同一帧会被渲染两次
+    objc_setAssociatedObject(output, kL3DOwnOutputKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return output;
 }
 
@@ -710,7 +754,8 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
     if (!overlay && create && self.device) {
         if (![ownerLayer isKindOfClass:[AVPlayerLayer class]] &&
             ![ownerLayer isKindOfClass:[AVSampleBufferDisplayLayer class]] &&
-            ![ownerLayer isKindOfClass:[CAEAGLLayer class]]) {
+            ![ownerLayer isKindOfClass:[CAEAGLLayer class]] &&
+            ![ownerLayer isKindOfClass:[CAMetalLayer class]]) {
             return nil;
         }
         overlay = [CAMetalLayer layer];
@@ -1223,6 +1268,12 @@ static void L3DVTDecompressionOutputCallback(void *decompressionOutputRefCon,
             if (!ov.hidden && cache.lastRenderedTime > 0.0 && (now - cache.lastRenderedTime) > 1.50) {
                 shouldHide = YES;
             }
+        } else if (!shouldHide && [owner isKindOfClass:[CAMetalLayer class]]) {
+            // DirectPull（Flutter）宿主：一旦停止出帧（暂停/切页），必须立刻隐藏，
+            // 否则这张整屏叠加层会把宿主 UI 冻在最后一帧 3D 画面上。
+            if (!ov.hidden && cache.lastRenderedTime > 0.0 && (now - cache.lastRenderedTime) > 1.20) {
+                shouldHide = YES;
+            }
         }
 
         if (shouldHide) {
@@ -1383,7 +1434,50 @@ static void swizzled_replaceCurrentItem(AVPlayer *self, SEL _cmd, AVPlayerItem *
     }
 }
 
-// MARK: - 2. AVSampleBufferDisplayLayer Hook (Moonlight H.264/HEVC/AV1 + KSPlayer + VideoToolbox!)
+// MARK: - 2. DirectPull Hook: AVPlayerItemVideoOutput（Flutter video_player / 自绘播放器）
+// 这类播放器全程不创建 AVPlayerLayer，而是每帧调用 copyPixelBufferForItemTime: 取画面，
+// 再由 FlutterTexture 合成进唯一的 CAMetalLayer（日志里就是 FlutterMetalLayer）。
+// 截住这一次取帧，即可拿到与显示同步的画面，并把叠加层挂到那个 Metal 层上。
+static IMP orig_videoOutputCopyPixelBuffer = NULL;
+static std::atomic<double> gLastDirectPullSubmit{0.0};
+static std::atomic<int> gDirectPullLogged{0};
+
+static CVPixelBufferRef swizzled_copyPixelBuffer(AVPlayerItemVideoOutput *self, SEL _cmd,
+                                                 CMTime itemTime, CMTime *outItemTimeForDisplay) {
+    CVPixelBufferRef pb =
+        ((CVPixelBufferRef (*)(id, SEL, CMTime, CMTime *))orig_videoOutputCopyPixelBuffer)
+            (self, _cmd, itemTime, outItemTimeForDisplay);
+    if (!pb) return pb;
+    if (![L3DEngine shared].isActive) return pb;
+    // 我们自己创建的 output 由 displayLink 轮询处理，避免同一帧被渲染两次
+    if ([objc_getAssociatedObject(self, kL3DOwnOutputKey) boolValue]) return pb;
+
+    // 30Hz 限流 + CAS 抢占，避免多播放线程重复提交
+    double now = CACurrentMediaTime();
+    double prev = gLastDirectPullSubmit.load(std::memory_order_relaxed);
+    if (now - prev < (1.0 / 33.0)) return pb;
+    if (!gLastDirectPullSubmit.compare_exchange_strong(prev, now, std::memory_order_relaxed)) return pb;
+
+    CVPixelBufferRetain(pb);
+    size_t pw = CVPixelBufferGetWidth(pb);
+    size_t ph = CVPixelBufferGetHeight(pb);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        L3DVideoHookManager *mgr = [L3DVideoHookManager shared];
+        CALayer *owner = [mgr bestVisibleMetalOwnerLayer];
+        if (!owner) {
+            CVPixelBufferRelease(pb);
+            return;
+        }
+        if (gDirectPullLogged.exchange(1, std::memory_order_relaxed) == 0) {
+            L3DDiagLog(@"DirectPull backend ACTIVE: %zux%zu owner=%s", pw, ph, class_getName([owner class]));
+        }
+        [mgr renderPixelBuffer:pb ontoOwnerLayer:owner backend:@"DirectPull"];
+        CVPixelBufferRelease(pb);
+    });
+    return pb;
+}
+
+// MARK: - 3. AVSampleBufferDisplayLayer Hook (Moonlight H.264/HEVC/AV1 + KSPlayer + VideoToolbox!)
 
 static IMP orig_sbdlStatus = NULL;
 static AVQueuedSampleBufferRenderingStatus swizzled_sbdlStatus(AVSampleBufferDisplayLayer *self, SEL _cmd) {
@@ -1997,6 +2091,11 @@ void L3DInstallVideoHooks(void) {
         Method m3 = class_getInstanceMethod(pCls, @selector(replaceCurrentItemWithPlayerItem:));
         if (m3) orig_replaceCurrentItem = method_setImplementation(m3, (IMP)swizzled_replaceCurrentItem);
 
+        // DirectPull: Flutter video_player / 自绘播放器（不创建 AVPlayerLayer，只拉 CVPixelBuffer）
+        Class voCls = [AVPlayerItemVideoOutput class];
+        Method mCopy = class_getInstanceMethod(voCls, @selector(copyPixelBufferForItemTime:itemTimeForDisplay:));
+        if (mCopy) orig_videoOutputCopyPixelBuffer = method_setImplementation(mCopy, (IMP)swizzled_copyPixelBuffer);
+
         // AVSampleBufferDisplayLayer (Moonlight H.264/HEVC/AV1 + KSPlayer!)
         Class sbCls = [AVSampleBufferDisplayLayer class];
         Method m4 = class_getInstanceMethod(sbCls, @selector(enqueueSampleBuffer:));
@@ -2029,6 +2128,6 @@ void L3DInstallVideoHooks(void) {
             if (mPres3) orig_presentRenderbufferAfterMin = method_setImplementation(mPres3, (IMP)swizzled_presentRenderbufferAfterMin);
         }
 
-        L3DDiagLog(@"Installed video hooks: AVPlayer + AVSampleBufferDisplayLayer(VT hardware) + OpenGL ES");
+        L3DDiagLog(@"Installed video hooks: AVPlayer + AVSampleBufferDisplayLayer(VT hardware) + OpenGL ES + DirectPull");
     });
 }
