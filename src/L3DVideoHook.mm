@@ -15,6 +15,7 @@
 #import <UIKit/UIKit.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import <atomic>
+#include <cstdlib>
 #import <cstring>
 #import <objc/runtime.h>
 #import <vector>
@@ -239,6 +240,7 @@ static BOOL L3DComputeLayerOnScreenInfo(CALayer *lay,
 - (void)scanAllWindowsForVideoLayers;
 - (void)maintainActiveOverlays;
 - (nullable CALayer *)bestVisibleMetalOwnerLayer;
+- (void)installFlutterTextureHooksIfNeeded;
 - (void)refreshActiveState;
 @end
 
@@ -725,6 +727,98 @@ static void L3DCollectMetalLayers(CALayer *layer, int depth, NSMutableArray<CALa
     return best;
 }
 
+// ============================================================================
+// FlutterTexture 后端：Flutter 插件（video_player / media_kit / fvp 等）不创建
+// AVPlayerLayer，而是把自己注册为 FlutterTexture，由引擎每帧调用
+// -[<PluginTexture> copyPixelBuffer] 取画面，再合成进唯一的 FlutterMetalLayer。
+// 因此对所有实现 FlutterTexture 协议的类动态打钩，即可拿到视频帧。
+// ============================================================================
+static std::atomic<double> gLastFlutterTexSubmit{0.0};
+static std::atomic<int> gFlutterTexLogged{0};
+static std::atomic<int> gFlutterTexScanCount{0};
+static NSMutableDictionary<NSString *, NSValue *> *gFlutterTexOrigIMPs = nil;
+
+static IMP L3DFlutterTexOrigIMP(Class cls) {
+    if (!gFlutterTexOrigIMPs) return NULL;
+    for (Class c = cls; c; c = class_getSuperclass(c)) {
+        NSValue *v = gFlutterTexOrigIMPs[NSStringFromClass(c)];
+        if (v) return (IMP)[v pointerValue];
+    }
+    return NULL;
+}
+
+static CVPixelBufferRef swizzled_flutterTextureCopyPixelBuffer(id self, SEL _cmd) {
+    IMP orig = L3DFlutterTexOrigIMP(object_getClass(self));
+    if (!orig) return NULL;
+    CVPixelBufferRef pb = ((CVPixelBufferRef (*)(id, SEL))orig)(self, _cmd);
+    if (!pb) return pb;
+    if (![L3DEngine shared].isActive) return pb;
+
+    double now = CACurrentMediaTime();
+    double prev = gLastFlutterTexSubmit.load(std::memory_order_relaxed);
+    if (now - prev < (1.0 / 33.0)) return pb;
+    if (!gLastFlutterTexSubmit.compare_exchange_strong(prev, now, std::memory_order_relaxed)) return pb;
+
+    CVPixelBufferRetain(pb);
+    size_t pw = CVPixelBufferGetWidth(pb);
+    size_t ph = CVPixelBufferGetHeight(pb);
+    OSType pfmt = CVPixelBufferGetPixelFormatType(pb);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        L3DVideoHookManager *mgr = [L3DVideoHookManager shared];
+        CALayer *owner = [mgr bestVisibleMetalOwnerLayer];
+        if (!owner) {
+            CVPixelBufferRelease(pb);
+            return;
+        }
+        if (gFlutterTexLogged.exchange(1, std::memory_order_relaxed) == 0) {
+            L3DDiagLog(@"FlutterTexture backend ACTIVE: %zux%zu fmt=%u owner=%s",
+                       pw, ph, (unsigned)pfmt, class_getName([owner class]));
+        }
+        [mgr renderPixelBuffer:pb ontoOwnerLayer:owner backend:@"FlutterTex"];
+        CVPixelBufferRelease(pb);
+    });
+    return pb;
+}
+
+- (void)installFlutterTextureHooksIfNeeded {
+    // 插件类可能晚于 dylib 加载，所以允许在激活期间重扫若干次
+    int scans = gFlutterTexScanCount.load(std::memory_order_relaxed);
+    if (scans >= 20) return;
+    gFlutterTexScanCount.store(scans + 1, std::memory_order_relaxed);
+
+    Protocol *proto = NSProtocolFromString(@"FlutterTexture");
+    if (!proto) {
+        if (scans == 0) L3DDiagLog(@"FlutterTexture protocol not found");
+        return;
+    }
+    if (!gFlutterTexOrigIMPs) gFlutterTexOrigIMPs = [NSMutableDictionary dictionary];
+
+    int count = objc_getClassList(NULL, 0);
+    if (count <= 0) return;
+    Class *classes = (Class *)malloc(sizeof(Class) * (size_t)count);
+    if (!classes) return;
+    count = objc_getClassList(classes, count);
+
+    NSMutableArray<NSString *> *hooked = [NSMutableArray array];
+    for (int i = 0; i < count; i++) {
+        Class c = classes[i];
+        if (!class_conformsToProtocol(c, proto)) continue;
+        Method m = class_getInstanceMethod(c, @selector(copyPixelBuffer));
+        if (!m) continue;
+        IMP cur = method_getImplementation(m);
+        if (cur == (IMP)swizzled_flutterTextureCopyPixelBuffer) continue;
+        gFlutterTexOrigIMPs[NSStringFromClass(c)] = [NSValue valueWithPointer:(const void *)cur];
+        method_setImplementation(m, (IMP)swizzled_flutterTextureCopyPixelBuffer);
+        [hooked addObject:NSStringFromClass(c)];
+    }
+    free(classes);
+
+    if (hooked.count > 0) {
+        L3DDiagLog(@"FlutterTexture hooks installed (%lu): %@",
+                   (unsigned long)hooked.count, [hooked componentsJoinedByString:@", "]);
+    }
+}
+
 - (AVPlayerItemVideoOutput *)attachOutputIfNeededForPlayer:(AVPlayer *)player {
     AVPlayerItem *item = player.currentItem;
     if (!item) return nil;
@@ -1187,6 +1281,7 @@ static void L3DCollectMetalLayers(CALayer *layer, int depth, NSMutableArray<CALa
 
     CFTimeInterval now = CACurrentMediaTime();
     L3DRefreshCachedScreenOrientation();
+    [self installFlutterTextureHooksIfNeeded];
 
     NSArray<CAEAGLLayer *> *glSnapshot = nil;
     NSArray<CALayer *> *ownersSnapshot = nil;
